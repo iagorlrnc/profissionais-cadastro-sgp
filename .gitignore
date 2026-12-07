@@ -1,0 +1,44 @@
+node_modules
+dist
+*.local
+.DS_Store
+Thumbs.db
+*.log
+coverage/
+
+# Variáveis de ambiente e segredos (chaves, senhas do banco, tokens)
+.env
+.env.*
+!.env.example
+supabase/.env
+supabase/.env.*
+supabase/functions/.env
+supabase/functions/**/.env
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Estado local do Supabase CLI (ref do projeto, URL do pooler)
+supabase/.temp
+supabase/.branches
+
+# Configurações locais do Claude Code / editores
+.claude/settings.local.json
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Dados pessoais reais (LGPD) - nunca versionar
+# Planilhas da rede: só o modelo oficial vazio é versionado (usado pelo app)
+carga-dados/
+modelo-planilha/*
+!modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx
+# Planilhas, comprovantes e dumps soltos fora do modelo
+*.xlsx
+!modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx
+*.xls
+*.csv
+comprovante-*.pdf
+*.dump
+*.backup
