@@ -1,10 +1,11 @@
 import { lazy, Suspense, type ReactNode } from 'react';
-import { Link, Route, Routes } from 'react-router-dom';
+import { Route, Routes } from 'react-router-dom';
 import { Settings2 } from 'lucide-react';
 import { isSupabaseConfigured } from '@/integrations/supabase/client';
 import { Spinner } from '@/components/ui/Spinner';
 import { AdminLayout } from '@/components/layout/AdminLayout';
 import { ProtectedRoute, RoleRoute } from '@/routes/ProtectedRoute';
+import NotFoundPage, { NotFoundContent } from '@/pages/NotFoundPage';
 
 const RegistrationPage = lazy(() => import('@/pages/public/RegistrationPage'));
 const LoginPage = lazy(() => import('@/pages/auth/LoginPage'));
@@ -36,16 +37,6 @@ function NotConfigured() {
           Defina <code className="rounded bg-slate-100 px-1">VITE_SUPABASE_URL</code> e <code className="rounded bg-slate-100 px-1">VITE_SUPABASE_ANON_KEY</code> no arquivo <code className="rounded bg-slate-100 px-1">.env.local</code> e reinicie a aplicação.
         </p>
       </div>
-    </div>
-  );
-}
-
-function NotFound() {
-  return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-2 p-6 text-center">
-      <p className="text-sm font-semibold text-brand-700">404</p>
-      <h1 className="text-xl font-semibold text-slate-900">Página não encontrada</h1>
-      <Link to="/" className="mt-3 text-sm font-medium text-brand-700 hover:underline">Voltar ao início</Link>
     </div>
   );
 }
@@ -85,8 +76,9 @@ export default function App() {
           <Route path="usuarios" element={adminOnly(<UsersPage />)} />
           <Route path="tabelas" element={adminOnly(<LookupTablesPage />)} />
           <Route path="configuracoes" element={adminOnly(<SettingsPage />)} />
+          <Route path="*" element={<NotFoundContent home="/admin" homeLabel="Voltar ao painel" />} />
         </Route>
-        <Route path="*" element={<NotFound />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </Suspense>
   );

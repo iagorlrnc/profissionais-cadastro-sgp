@@ -67,3 +67,18 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Ícone de carregamento (LoadingIcon): giro contínuo e suave */
+@keyframes loading-spin {
+  to { transform: rotate(360deg); }
+}
+.loading-spin {
+  transform-origin: center;
+  animation: loading-spin 0.8s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  /* Indicador essencial de estado: mantém o giro, só mais lento (a regra geral acima o travaria) */
+  .loading-spin {
+    animation-duration: 1.6s !important;
+  }
+}
