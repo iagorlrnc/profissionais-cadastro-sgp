@@ -123,7 +123,7 @@ export default function ProfessionalsListPage() {
         <FiltersBar
           value={filters}
           onChange={(v) => { setFilters(v); setPage(1); }}
-          fields={isSuperadmin ? ['rede', 'search', 'municipio', 'escolaridade', 'situacao', 'tipo_vinculo'] : ['search', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo']}
+          fields={isSuperadmin ? ['rede', 'search', 'municipio', 'dependencia', 'escolaridade', 'situacao', 'tipo_vinculo'] : ['municipio', 'dependencia', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo', 'search']}
         />
       </Card>
       <Card>

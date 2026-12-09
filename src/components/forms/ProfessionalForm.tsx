@@ -36,7 +36,8 @@ const STEP_DESCRIPTIONS: Record<FieldGroup, string> = {
   vinculo: 'Vínculo com a rede de ensino e lotação na instituição.',
 };
 
-const DRAFT_TTL = 7 * 24 * 60 * 60 * 1000;
+// Rascunho com dados pessoais fica no navegador por no máximo 24 horas
+const DRAFT_TTL = 24 * 60 * 60 * 1000;
 
 interface Draft {
   values: FormValues;
@@ -142,7 +143,7 @@ export function ProfessionalForm({ mode, initialValues, onSubmit, onCancel, draf
     const d: Draft = { values: getValues(), step, savedAt: new Date().toISOString() };
     localStorage.setItem(draftKey, JSON.stringify(d));
     setDraft(d);
-    toast.success('Rascunho salvo neste navegador. Você pode continuar depois.');
+    toast.success('Rascunho salvo neste navegador por até 24 horas. Em computador compartilhado, descarte o rascunho ao terminar.');
   };
 
   const restoreDraft = () => {

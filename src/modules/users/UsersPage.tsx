@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
-import { KeyRound, Plus, Trash2, UserCog } from 'lucide-react';
+import { KeyRound, Plus, ShieldOff, Trash2, UserCog } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
@@ -14,7 +14,7 @@ import { Input, Select } from '@/components/ui/Input';
 import { Modal } from '@/components/ui/Modal';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { DataTable, type Column } from '@/components/tables/DataTable';
-import { createAdminUser, deleteAdminUser, fetchAdminUsers, sendPasswordReset, updateAdminUser } from '@/services/users';
+import { createAdminUser, deleteAdminUser, fetchAdminUsers, resetAdminUserMfa, sendPasswordReset, updateAdminUser } from '@/services/users';
 import { useAuth } from '@/hooks/useAuth';
 import { fetchNetworks } from '@/services/networks';
 import type { AdminUser, Network, Role } from '@/types';
@@ -50,6 +50,7 @@ export default function UsersPage() {
   const networks = useQuery({ queryKey: ['networks'], queryFn: fetchNetworks, enabled: isSuperadmin });
   const networkSigla = (id: string | null) => (id ? networks.data?.find((n) => n.id === id)?.sigla.toUpperCase() ?? '—' : 'Todas');
   const [toDelete, setToDelete] = useState<AdminUser | null>(null);
+  const [toResetMfa, setToResetMfa] = useState<AdminUser | null>(null);
   const users = useQuery({ queryKey: ['admin-users'], queryFn: fetchAdminUsers });
   const invalidate = () => void queryClient.invalidateQueries({ queryKey: ['admin-users'] });
 
@@ -61,6 +62,11 @@ export default function UsersPage() {
   const remove = useMutation({
     mutationFn: (id: string) => deleteAdminUser(id),
     onSuccess: () => { toast.success('Usuário removido.'); setToDelete(null); invalidate(); },
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  const resetMfa = useMutation({
+    mutationFn: (id: string) => resetAdminUserMfa(id),
+    onSuccess: () => { toast.success('Verificação em duas etapas redefinida. No próximo acesso o usuário cadastra o aplicativo de novo.'); setToResetMfa(null); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const reset = useMutation({
@@ -104,6 +110,7 @@ export default function UsersPage() {
       render: (u) => (
         <div className="flex justify-end gap-1">
           <Button variant="ghost" size="sm" icon={<KeyRound className="h-3.5 w-3.5" />} loading={reset.isPending && reset.variables?.email === u.email} onClick={() => reset.mutate(u)}>Redefinir senha</Button>
+          {u.user_id !== profile?.user_id && <Button variant="ghost" size="sm" icon={<ShieldOff className="h-3.5 w-3.5" />} title="Para quem perdeu o celular com o aplicativo autenticador" onClick={() => setToResetMfa(u)}>Redefinir 2 etapas</Button>}
           {u.user_id !== profile?.user_id && <Button variant="ghost" size="icon" aria-label="Remover" title="Remover" className="text-red-600 hover:bg-red-50" onClick={() => setToDelete(u)}><Trash2 className="h-4 w-4" /></Button>}
         </div>
       ),
@@ -131,6 +138,15 @@ export default function UsersPage() {
         loading={remove.isPending}
         onConfirm={() => toDelete && remove.mutate(toDelete.user_id)}
         onClose={() => setToDelete(null)}
+      />
+      <ConfirmDialog
+        open={!!toResetMfa}
+        title="Redefinir verificação em duas etapas"
+        description={`Remover o aplicativo autenticador cadastrado por ${toResetMfa?.full_name} (${toResetMfa?.email})? Faça isso só depois de confirmar a identidade da pessoa: no próximo acesso ela cadastrará um novo aplicativo.`}
+        confirmLabel="Redefinir"
+        loading={resetMfa.isPending}
+        onConfirm={() => toResetMfa && resetMfa.mutate(toResetMfa.user_id)}
+        onClose={() => setToResetMfa(null)}
       />
     </div>
   );

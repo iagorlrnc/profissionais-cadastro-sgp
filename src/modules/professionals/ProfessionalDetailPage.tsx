@@ -219,7 +219,7 @@ function LinksTab({ links, isAdmin, onAdd, onEdit, onDelete }: {
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                   <p className="font-medium text-slate-900">{l.instituicao_nome ?? 'Instituição sem nome cadastrado'}</p>
-                  <p className="text-xs text-slate-500">INEP {l.co_entidade}{l.co_entidade === '99999999' ? ' (rede)' : ''}</p>
+                  <p className="text-xs text-slate-500">INEP {l.co_entidade}</p>
                 </div>
                 <Badge tone={situacaoTone(l.situacao_vinculo_profissional_rede)}>{l.situacao_vinculo ?? l.situacao_vinculo_profissional_rede}</Badge>
               </div>

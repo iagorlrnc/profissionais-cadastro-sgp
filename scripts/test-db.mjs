@@ -45,10 +45,24 @@ const MA_ADMIN = '66666666-6666-6666-6666-666666666666';
 const MA_OPER = '77777777-7777-7777-7777-777777777777';
 
 let current = ['postgres'];
-async function as(role, uid) {
-  current = [role, uid];
+// Formulário público: devolve { error } em vez de lançar; nos testes, transforma em exceção.
+// Cada envio vem de uma "conexão" diferente, exceto quando fixedClient está definido.
+const rawQuery = db.query.bind(db);
+let clientSeq = 0;
+let fixedClient = null;
+db.query = async (sql, params) => {
+  if (!/submit_public_registration/.test(sql)) return rawQuery(sql, params);
+  await rawQuery(`select set_config('request.headers', $1, false)`,
+    [JSON.stringify({ 'x-forwarded-for': fixedClient ?? `10.0.${Math.floor(++clientSeq / 250)}.${clientSeq % 250}` })]);
+  const r = await rawQuery(sql, params);
+  const v = r.rows[0] && Object.values(r.rows[0])[0];
+  if (v && v.error) { const e = new Error(v.error.message); e.code = v.error.code; e.detail = v.error.details; e.hint = v.error.hint; throw e; }
+  return r;
+};
+async function as(role, uid, aal = 'aal2') {
+  current = [role, uid, aal];
   await db.exec(`reset role;`);
-  await db.query(`select set_config('request.jwt.claims', $1, false)`, [uid ? JSON.stringify({ sub: uid, role }) : '']);
+  await db.query(`select set_config('request.jwt.claims', $1, false)`, [uid ? JSON.stringify({ sub: uid, role, aal }) : '']);
   await db.exec(`set role ${role};`);
 }
 /** Consulta como dono do banco (para conferir a auditoria sem depender da política de leitura) */
@@ -100,10 +114,25 @@ await db.exec(`
     select coalesce(nullif(current_setting('request.jwt.claim.sub', true), ''),
                     (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub'))::uuid $$;
   grant usage on schema auth, extensions, public to anon, authenticated, service_role;
-  grant execute on function auth.uid() to anon, authenticated;
+  create function auth.jwt() returns jsonb language sql stable as $$
+    select coalesce(nullif(current_setting('request.jwt.claims', true), ''), '{}')::jsonb $$;
+  grant execute on function auth.uid(), auth.jwt() to anon, authenticated;
   alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
   alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
   alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;
+  -- Storage (mínimo necessário, como no Supabase: RLS ativa em storage.objects)
+  create schema storage;
+  create table storage.buckets (id text primary key, name text not null, public boolean default false,
+    file_size_limit bigint, allowed_mime_types text[]);
+  create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets(id),
+    name text not null, owner uuid default auth.uid(), created_at timestamptz default now(), unique (bucket_id, name));
+  alter table storage.objects enable row level security;
+  create function storage.foldername(name text) returns text[] language sql immutable as $$
+    select (string_to_array(name, '/'))[1:array_length(string_to_array(name, '/'), 1) - 1] $$;
+  create function storage.filename(name text) returns text language sql immutable as $$
+    select (string_to_array(name, '/'))[array_length(string_to_array(name, '/'), 1)] $$;
+  grant usage on schema storage to anon, authenticated, service_role;
+  grant select, insert, update, delete on storage.objects, storage.buckets to anon, authenticated, service_role;
 `);
 
 console.log('▶ Aplicando migrations');
@@ -155,10 +184,52 @@ await test('rejeita código fora do domínio', () => expectError(
   db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2, { profissional_sexo: 9 }), link()]), 'PROFISSIONAL_SEXO'));
 await test('rejeita função inexistente (13)', () => expectError(
   db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2), link({ co_funcao: 13 })]), 'CO_FUNCAO'));
-await test('rejeita função desativada (1 - Docente)', () => expectError(
-  db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2), link({ co_funcao: 1 })]), 'CO_FUNCAO'));
+await test('aceita funções reativadas (1 Docente, 15 Merendeira, 99 Outros)', async () => {
+  await db.exec('begin');
+  try {
+    for (const [i, co] of [1, 15, 99].entries()) {
+      const r = await db.query(`select public.submit_public_registration('to', $1, $2) r`, [prof(makeCpf(700000001 + i)), link({ co_funcao: co })]);
+      assert(r.rows[0].r.protocolo?.length === 10, `função ${co} não aceita`);
+    }
+  } finally {
+    await db.exec('rollback');
+  }
+});
+await test('todas as funções do domínio oficial estão ativas', async () => {
+  const r = await db.query(`select array_agg(code order by sort_order) codes from public.lookup_tables where domain = 'funcao' and active`);
+  assert(JSON.stringify(r.rows[0].codes) === JSON.stringify([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 11, 12, 15, 17, 14, 99]), `funções ativas: ${r.rows[0].codes}`);
+});
 await test('rejeita fim de vínculo antes do início', () => expectError(
   db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2), link({ data_fim_vinculo_profissional_rede: '2009-01-01' })]), 'DATA_FIM_VINCULO'));
+await test('formação tipo 0 aceita área e demais campos vazios', async () => {
+  await db.exec('begin');
+  try {
+    const r = await db.query(`select public.submit_public_registration('to', $1, $2) r`, [prof(makeCpf(700000101), {
+      co_tipo_formacao_academica: 0, co_area_conhecimento_formacao_academica: null, no_instituicao_ensino_formacao_academica: null,
+      natureza_instituicao_superior_profissional: null, ano_inicio_formacao_academica: null, ano_conclusao_formacao_academica: null }), link()]);
+    assert(r.rows[0].r.protocolo?.length === 10, 'cadastro recusado');
+  } finally {
+    await db.exec('rollback');
+  }
+});
+await test('campos em branco (sexo, raça/cor, quilombola, escolaridade, deficiência, formação, vínculo) são gravados como 0', async () => {
+  await db.exec('begin');
+  try {
+    const cpf = makeCpf(700000102);
+    await db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf, { co_tipo_formacao_academica: null, co_area_conhecimento_formacao_academica: null, profissional_quilombola: null,
+      profissional_sexo: null, profissional_raca_cor: null, co_nivel_escolaridade: null, profissional_deficiencia: [] }), link({ co_tipo_vinculo: null })]);
+    await db.exec('set local role postgres');
+    const r = await db.query(`select p.co_tipo_formacao_academica t, p.co_area_conhecimento_formacao_academica a, p.profissional_quilombola q,
+        p.profissional_sexo s, p.profissional_raca_cor rc, p.co_nivel_escolaridade ne, p.profissional_deficiencia d, l.co_tipo_vinculo tv
+      from public.professionals p join public.professional_links l on l.professional_id = p.id where p.profissional_cpf = $1`, [cpf]);
+    const x = r.rows[0] ?? {};
+    assert(x.t === 0 && x.a === null && x.q === 0 && x.s === 0 && x.rc === 0 && x.ne === 0 && JSON.stringify(x.d) === '[0]' && x.tv === 0, `gravado: ${JSON.stringify(r.rows[0])}`);
+  } finally {
+    await db.exec('rollback');
+  }
+});
+await test('formação com tipo diferente de 0 exige a área de conhecimento', () => expectError(
+  db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2, { co_tipo_formacao_academica: 2, co_area_conhecimento_formacao_academica: null }), link()]), 'CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA'));
 await test('rejeita conclusão antes do início', () => expectError(
   db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf2, { ano_conclusao_formacao_academica: 2000 }), link()]), 'ANO_CONCLUSAO'));
 await test('rejeita município de outra UF', () => expectError(
@@ -197,10 +268,7 @@ await test('não vê profissionais', async () => {
   assert(r.rows[0].n === 0, 'vazamento de dados');
 });
 await test('não salva profissional', () => expectError(db.query(`select public.save_professional(null, $1, $2)`, [prof(cpf3), link()]), 'Acesso não autorizado'));
-await test('não lê histórico', async () => {
-  const r = await db.query(`select count(*)::int n from public.audit_logs`);
-  assert(r.rows[0].n === 0, 'vazamento do histórico');
-});
+await test('não lê histórico', () => expectError(db.query(`select count(*) from public.audit_logs`), 'permission denied'));
 
 console.log('▶ Operador');
 await as('authenticated', OPER);
@@ -218,7 +286,7 @@ await test('protocolo do cadastro é pesquisável', async () => {
   const { id, protocolo } = r.rows[0];
   assert(protocolo === id.replace(/-/g, '').slice(0, 10).toUpperCase(), `protocolo ${protocolo}`);
   const e = await db.query(`select public.export_professionals($1, 'csv') e`, [{ search: protocolo.toLowerCase() }]);
-  assert(e.rows[0].e.length === 1 && e.rows[0].e[0].PROFISSIONAL_CPF === cpf1, 'busca por protocolo');
+  assert(e.rows[0].e.length === 1 && e.rows[0].e[0].PROFISSIONAL_CPF === `***.${cpf1.slice(3, 6)}.${cpf1.slice(6, 9)}-**`, 'busca por protocolo');
   await expectError(db.query(`update public.professionals set protocolo = 'X' where id = $1`, [id]), 'protocolo');
 });
 await test('cadastra profissional (RPC atômica)', async () => {
@@ -274,6 +342,9 @@ await test('exporta 39 colunas e registra no histórico', async () => {
   const rows = r.rows[0].e;
   assert(rows.length === 7, `linhas ${rows.length}`);
   assert(Object.keys(rows[0]).length === 39, `colunas ${Object.keys(rows[0]).length}`);
+  // operador: CPF mascarado e sem contato/endereço
+  assert(rows.every((x) => x.PROFISSIONAL_CPF === null || /^\*\*\*\.\d{3}\.\d{3}-\*\*$/.test(x.PROFISSIONAL_CPF)), 'CPF completo na exportação do operador');
+  assert(rows.every((x) => x.PROFISSIONAL_TELEFONE === null && x.PROFISSIONAL_E_MAIL === null && x.PROFISSIONAL_CEP_RES === null && x.PROFISSIONAL_DS_LOGRADOURO_RES === null), 'contato/endereço na exportação do operador');
   const a = await ownerQuery(`select count(*)::int n from public.audit_logs where action = 'export'`);
   assert(a.rows[0].n === 2, 'exportação não auditada'); // inclui a busca por protocolo
 });
@@ -295,12 +366,15 @@ await test('importação com registros válidos e inválidos', async () => {
   assert(h.rows[0].status === 'parcial', 'status da importação');
 });
 await test('operador não lê o histórico (exclusivo do superadmin)', async () => {
-  const r = await db.query(`select count(*)::int n from public.audit_logs`);
-  assert(r.rows[0].n === 0, `operador vê ${r.rows[0].n} registros`);
+  await expectError(db.query(`select count(*) from public.audit_logs`), 'permission denied');
+  await expectError(db.query(`select public.audit_log_page()`), 'superadministrador');
 });
-await test('histórico mascara CPF', async () => {
-  const r = await ownerQuery(`select new_data->>'profissional_cpf' c from public.audit_logs where entity = 'professionals' and action = 'create' limit 1`);
-  assert(r.rows[0].c.startsWith('***.'), 'CPF em claro no histórico');
+await test('histórico não grava dados pessoais (nem CPF mascarado, nem nome)', async () => {
+  const r = await ownerQuery(`select summary, new_data from public.audit_logs where entity = 'professionals' order by id`);
+  const txt = JSON.stringify(r.rows);
+  assert(r.rows.length > 0, 'sem registros');
+  assert(!txt.includes('Maria') && !txt.includes(cpf1) && !txt.includes(cpf1.slice(3, 6) + '.' + cpf1.slice(6, 9)) && !txt.includes('63999998888'), 'dado pessoal no histórico');
+  assert(r.rows[0].new_data.profissional_cpf === '[protegido]' && /protocolo [0-9A-F]{10}/.test(r.rows[0].summary), JSON.stringify(r.rows[0]));
 });
 await test('histórico é imutável', () => expectError(db.query(`delete from public.audit_logs`), 'permission denied'));
 
@@ -402,10 +476,11 @@ await test('existing_cpfs não revela CPFs de outra rede', async () => {
   assert(JSON.stringify(r.rows[0].c) === JSON.stringify([cpf1]), JSON.stringify(r.rows[0].c));
 });
 await test('admin da rede não lê o histórico; importações e instituições só da própria rede', async () => {
-  const a = await db.query(`select count(*)::int n from public.audit_logs`);
+  await expectError(db.query(`select count(*) from public.audit_logs`), 'permission denied');
+  await expectError(db.query(`select public.audit_log_page()`), 'superadministrador');
   const h = await db.query(`select count(*)::int n from public.import_history`);
   const i = await db.query(`select count(*)::int n from public.institutions_overview where network_id <> $1`, [NET.ma]);
-  assert(a.rows[0].n === 0 && h.rows[0].n === 0 && i.rows[0].n === 0, `audit ${a.rows[0].n}, import ${h.rows[0].n}, inst ${i.rows[0].n}`);
+  assert(h.rows[0].n === 0 && i.rows[0].n === 0, `import ${h.rows[0].n}, inst ${i.rows[0].n}`);
 });
 await test('usuários: vê e gerencia apenas a própria rede', async () => {
   const r = await db.query(`select count(*)::int n from public.admin_users`);
@@ -434,13 +509,40 @@ await test('operador TO não vê o cadastro do MA', async () => {
 });
 
 await as('authenticated', SUPER);
-await test('superadmin lê o histórico de todas as redes', async () => {
-  const r = await db.query(`select count(distinct network_id)::int n from public.audit_logs where network_id is not null`);
-  assert(r.rows[0].n === 2, `redes no histórico ${r.rows[0].n}`);
+await test('superadmin lê o histórico de todas as redes, sem dados pessoais (inclusive registros antigos)', async () => {
+  await expectError(db.query(`select count(*) from public.audit_logs`), 'permission denied');
+  // registro gravado antes da migração de segurança (com nome e CPF mascarado)
+  await ownerQuery(`insert into public.audit_logs (action, entity, entity_id, summary, new_data)
+    values ('create', 'professionals', gen_random_uuid()::text, 'Cadastro de profissional: Fulano Antigo',
+            '{"profissional_nome":"Fulano Antigo","profissional_cpf":"***.456.789-**","origem":"publico"}')`);
+  const p = (await db.query(`select public.audit_log_page(null, null, null, null, 0, 100) p`)).rows[0].p;
+  const txt = JSON.stringify(p.rows);
+  assert(p.total > 10 && p.rows.length === Math.min(100, p.total), `total ${p.total}`);
+  assert(!txt.includes('Fulano') && !txt.includes('456.789') && !txt.includes('Maria'), 'dado pessoal exibido');
+  const antigo = p.rows.find((x) => x.summary === 'Cadastro de profissional');
+  assert(antigo && antigo.new_data.origem === 'publico' && antigo.new_data.profissional_nome === '[protegido]', JSON.stringify(antigo));
+  const f = (await db.query(`select public.audit_log_page('export', 'admin', null, null, 0, 10) p`)).rows[0].p;
+  assert(f.total >= 1 && f.rows.every((x) => x.action === 'export'), 'filtros');
 });
-await test('superadmin vê todas as redes', async () => {
-  const r = await db.query(`select count(distinct network_id)::int n from public.professionals_overview`);
-  assert(r.rows[0].n === 2, `redes ${r.rows[0].n}`);
+await test('superadmin não lê cadastros, vínculos nem importações pela API', async () => {
+  for (const t of ['professionals', 'professional_links', 'professionals_overview', 'links_overview', 'import_history']) {
+    const n = (await db.query(`select count(*)::int n from public.${t}`)).rows[0].n;
+    assert(n === 0, `${t}: ${n} linhas`);
+  }
+  const u = await db.query(`update public.professionals set profissional_nome = 'X'`);
+  assert(u.affectedRows === 0, 'superadmin alterou cadastro');
+  // nem pelas funções de edição (que rodam com privilégio do sistema)
+  const anyId = (await ownerQuery(`select id from public.professionals limit 1`)).rows[0].id;
+  await expectError(db.query(`select public.save_professional($1, $2, null)`, [anyId, prof(cpf1, { profissional_nome: 'Alterado Pelo Super' })]), 'não encontrado');
+  await expectError(db.query(`select public.save_link($1, $2)`, [anyId, link({ co_entidade: '17000002' })]), 'não encontrado');
+  const n = (await ownerQuery(`select count(*)::int n from public.professionals where profissional_nome = 'Alterado Pelo Super'`)).rows[0].n;
+  assert(n === 0, 'superadmin alterou cadastro pela função');
+});
+await test('superadmin exporta a planilha oficial (registrada no histórico)', async () => {
+  const rows = (await db.query(`select public.export_professionals('{}', 'xlsx') e`)).rows[0].e;
+  assert(rows.length > 0 && /^\d{11}$/.test(rows[0].PROFISSIONAL_CPF), 'exportação do superadmin');
+});
+await test('superadmin vê todas as redes (indicadores agregados)', async () => {
   const s = (await db.query(`select public.professional_stats('{}') s`)).rows[0].s;
   assert(s.totals.redes === 2 && s.por_rede.length === 2, JSON.stringify(s.por_rede));
   const f = (await db.query(`select public.professional_stats($1) s`, [{ rede: NET.ma }])).rows[0].s;
@@ -464,19 +566,265 @@ await test('superadmin não cadastra profissional sem rede', () => expectError(
   db.query(`select public.save_professional(null, $1, $2)`, [prof(makeCpf(404040404)), link()]), 'painel da rede'));
 await test('superadmin altera tabela auxiliar (com auditoria global)', async () => {
   await db.query(`insert into public.lookup_tables (domain, code, description) values ('nacionalidade', 620, 'Portugal')`);
-  const r = await db.query(`select network_id from public.audit_logs where entity = 'lookup_tables' order by id desc limit 1`);
+  const r = await ownerQuery(`select network_id from public.audit_logs where entity = 'lookup_tables' order by id desc limit 1`);
   assert(r.rows[0].network_id === null, 'alteração global atribuída a uma rede');
 });
 await test('admin da rede nova não vê dados de TO nem MA', async () => {
   await as('authenticated', OUTSIDER);
   const r = await db.query(`select count(*)::int n from public.professionals_overview`);
-  const a = await db.query(`select count(*)::int n from public.audit_logs where network_id is distinct from (select id from public.networks where sigla = 'sp')`);
-  assert(r.rows[0].n === 0 && a.rows[0].n === 0, `vê ${r.rows[0].n} profissionais e ${a.rows[0].n} registros`);
+  await expectError(db.query(`select count(*) from public.audit_logs`), 'permission denied');
+  assert(r.rows[0].n === 0, `vê ${r.rows[0].n} profissionais`);
 });
 await test('mantém ao menos um superadmin ativo', async () => {
   await db.exec('reset role');
   await db.query(`select set_config('request.jwt.claims', '', false)`);
   await expectError(db.query(`delete from public.admin_users where user_id = $1`, [SUPER]), 'superadministrador');
+});
+
+console.log('▶ Instituições: dependência administrativa e importação');
+const instRec = (row, co_entidade, nome, co_municipio, dependencia) => ({ row, co_entidade, nome, co_municipio, dependencia });
+await test('dependência aceita apenas estadual ou municipal', async () => {
+  await as('authenticated', ADMIN);
+  await expectError(db.query(`insert into public.institutions (co_entidade, nome, dependencia_administrativa) values ('17999990', 'Escola X', 'federal')`), 'dependencia_administrativa');
+  await db.query(`insert into public.institutions (co_entidade, nome, dependencia_administrativa, co_municipio) values ('17999991', 'Escola Manual', 'municipal', 1721000)`);
+  const r = await db.query(`select dependencia_administrativa d, network_id from public.institutions where co_entidade = '17999991'`);
+  assert(r.rows[0].d === 'municipal' && r.rows[0].network_id === NET.to, JSON.stringify(r.rows[0]));
+});
+await test('município da instituição precisa ser da UF da rede', () => expectError(
+  db.query(`insert into public.institutions (co_entidade, nome, co_municipio) values ('17999992', 'Escola Y', 2111300)`), 'UF da rede'));
+await test('vínculo com INEP novo registra a instituição sem dependência', async () => {
+  const r = await db.query(`select nome, dependencia_administrativa d from public.institutions where co_entidade = '17000001' and network_id = $1`, [NET.to]);
+  assert(r.rows.length === 1 && r.rows[0].d === null, JSON.stringify(r.rows));
+});
+let instImport;
+await test('importa planilha de instituições: insere, atualiza e rejeita linhas inválidas', async () => {
+  const r = await db.query(`select public.import_institutions(null, 'instituicoes.xlsx', $1, 4, true) r`, [JSON.stringify([
+    instRec(4, '17010535', 'Colégio Estadual São Pedro', 1721000, 'estadual'),
+    instRec(5, '17000001', 'Escola Municipal Vinculada', 1721000, 'municipal'),
+    instRec(6, '17010536', 'Escola de Outra UF', 2111300, 'estadual'),
+    instRec(7, '17010537', 'Escola Sem Dependência', 1721000, 'federal'),
+  ])]);
+  instImport = r.rows[0].r;
+  assert(instImport.inserted === 1 && instImport.updated === 1 && instImport.failed === 2, JSON.stringify(instImport));
+  assert(instImport.links_created >= 1, 'não contou os profissionais vinculados');
+  const rows = instImport.errors.map((e) => e.rows[0]).sort();
+  assert(rows.join() === '6,7', JSON.stringify(instImport.errors));
+  assert(instImport.errors.some((e) => e.fields?.CO_MUNICIPIO) && instImport.errors.some((e) => e.fields?.DEPENDENCIA), 'erros sem campo');
+});
+await test('histórico e auditoria da importação de instituições', async () => {
+  const h = await db.query(`select kind, status, inserted, updated, failed from public.import_history where id = $1`, [instImport.import_id]);
+  assert(h.rows[0].kind === 'instituicoes' && h.rows[0].status === 'parcial', JSON.stringify(h.rows[0]));
+  const a = await ownerQuery(`select summary from public.audit_logs where entity = 'import_history' and entity_id = $1`, [instImport.import_id]);
+  assert(a.rows.length === 1 && a.rows[0].summary.includes('instituições'), JSON.stringify(a.rows));
+});
+await test('dependência 0 (não informada) é aceita e fica sem dependência; vazia é recusada', async () => {
+  const r = await db.query(`select public.import_institutions(null, 'nao-informada.xlsx', $1, 2, true) r`, [JSON.stringify([
+    instRec(4, '17010538', 'Escola Dependência Não Informada', 1721000, 'nao_informada'),
+    instRec(5, '17010539', 'Escola Dependência Vazia', 1721000, ''),
+  ])]);
+  const s = r.rows[0].r;
+  assert(s.inserted === 1 && s.failed === 1 && s.errors[0].rows[0] === 5 && s.errors[0].fields?.DEPENDENCIA, JSON.stringify(s));
+  const i = await db.query(`select dependencia_administrativa d from public.institutions where co_entidade = '17010538'`);
+  assert(i.rows.length === 1 && i.rows[0].d === null, JSON.stringify(i.rows));
+  const v = await db.query(`select count(*)::int n from public.institutions where co_entidade = '17010539'`);
+  assert(v.rows[0].n === 0, 'instituição com dependência vazia foi gravada');
+});
+await test('vínculos com o mesmo INEP passam a exibir a instituição importada', async () => {
+  const r = await db.query(`select distinct instituicao_nome from public.links_overview where co_entidade = '17000001'`);
+  assert(r.rows.length === 1 && r.rows[0].instituicao_nome === 'Escola Municipal Vinculada', JSON.stringify(r.rows));
+  const i = await db.query(`select municipio_nome, dependencia_administrativa, total_vinculos from public.institutions_overview where co_entidade = '17000001'`);
+  assert(i.rows[0].dependencia_administrativa === 'municipal' && i.rows[0].total_vinculos > 0, JSON.stringify(i.rows[0]));
+});
+await test('filtro por dependência da lotação, sem alterar o município de residência', async () => {
+  const ov = await db.query(`select count(*)::int n from public.professionals_overview where 'municipal' = any(dependencias)`);
+  assert(ov.rows[0].n > 0, 'visão sem município/dependência da lotação');
+  const count = async (f) => (await ownerQuery(`select count(*)::int n from private.filtered_professionals($1)`, [JSON.stringify(f)])).rows[0].n;
+  const dep = await count({ dependencia: 'municipal' });
+  const est = await count({ dependencia: 'estadual' });
+  const nao = await count({ dependencia: 'nao_informada' });
+  assert(dep > 0 && est === 0 && nao > 0, JSON.stringify({ dep, est, nao }));
+  const ovNao = await db.query(`select count(*)::int n from public.professionals_overview where 'nao_informada' = any(dependencias)`);
+  assert(ovNao.rows[0].n === nao, `visão ${ovNao.rows[0].n} x filtro ${nao}`);
+  const res = await db.query(`select count(*)::int n from public.professionals where profissional_co_municipio_res <> 1721000`);
+  assert(res.rows[0].n === 0, 'a importação de instituições alterou o município de residência');
+  const s = await db.query(`select public.professional_stats($1) r`, [JSON.stringify({ dependencia: 'municipal' })]);
+  assert(s.rows[0].r.totals.profissionais === dep, JSON.stringify(s.rows[0].r.totals));
+});
+await test('reimportação atualiza sem duplicar', async () => {
+  const r = await db.query(`select public.import_institutions(null, 'instituicoes.xlsx', $1, 1, true) r`, [JSON.stringify([
+    instRec(4, '17010535', 'Colégio Estadual São Pedro II', 1721000, 'estadual')])]);
+  assert(r.rows[0].r.inserted === 0 && r.rows[0].r.updated === 1, JSON.stringify(r.rows[0].r));
+  const c = await db.query(`select count(*)::int n, max(nome) nome from public.institutions where co_entidade = '17010535'`);
+  assert(c.rows[0].n === 1 && c.rows[0].nome === 'Colégio Estadual São Pedro II', JSON.stringify(c.rows[0]));
+});
+await test('código IBGE inexistente é recusado quando os municípios estão sincronizados', async () => {
+  await ownerQuery(`insert into public.ibge_municipios (code, nome, uf_code) values (1721000, 'Palmas', 17) on conflict do nothing`);
+  const r = await db.query(`select public.import_institutions(null, 'x.xlsx', $1, 1, true) r`, [JSON.stringify([
+    instRec(4, '17010538', 'Escola Teste', 1799999, 'estadual')])]);
+  assert(r.rows[0].r.failed === 1 && r.rows[0].r.errors[0].message.includes('não encontrado'), JSON.stringify(r.rows[0].r));
+  await ownerQuery(`delete from public.ibge_municipios where code = 1721000`);
+});
+await test('importação de instituições é isolada por rede', async () => {
+  await as('authenticated', MA_ADMIN);
+  const r = await db.query(`select public.import_institutions(null, 'ma.xlsx', $1, 1, true) r`, [JSON.stringify([
+    instRec(4, '17010535', 'Escola Homônima MA', 2111300, 'municipal')])]);
+  assert(r.rows[0].r.inserted === 1, JSON.stringify(r.rows[0].r));
+  const v = await db.query(`select count(*)::int n from public.institutions where co_entidade = '17010535'`);
+  assert(v.rows[0].n === 1, `MA enxerga ${v.rows[0].n} instituições com o código`);
+  await expectError(db.query(`select public.import_institutions($1, 'x.xlsx', '[]', 0, true)`, [instImport.import_id]), 'não encontrada');
+});
+await test('superadmin e anônimo não importam instituições', async () => {
+  await as('authenticated', SUPER);
+  await expectError(db.query(`select public.import_institutions(null, 'x.xlsx', '[]', 0, true)`), 'painel da rede');
+  await as('anon');
+  await expectError(db.query(`select public.import_institutions(null, 'x.xlsx', '[]', 0, true)`), 'permission denied');
+});
+
+console.log('▶ Arquivos da importação (planilha enviada e inconsistências)');
+let toNet;
+const objPath = (net, id, f) => `${net}/${id}/${f}`;
+await test('histórico registra o nome de quem importou', async () => {
+  await as('authenticated', ADMIN);
+  toNet = (await db.query('select public.current_network_id() n')).rows[0].n;
+  const r = await db.query('select user_name from public.import_history where id = $1', [instImport.import_id]);
+  const nome = (await ownerQuery('select full_name from public.admin_users where user_id = $1', [ADMIN])).rows[0].full_name;
+  assert(r.rows[0]?.user_name === nome, `user_name: ${r.rows[0]?.user_name}`);
+});
+await test('quem importou envia a planilha e as inconsistências da própria importação', async () => {
+  await as('authenticated', ADMIN);
+  for (const f of ['planilha.xlsx', 'inconsistencias.xlsx']) {
+    await db.query(`insert into storage.objects (bucket_id, name) values ('importacoes', $1)`, [objPath(toNet, instImport.import_id, f)]);
+  }
+  const h = (await db.query('select * from public.register_import_files($1, 7)', [instImport.import_id])).rows[0];
+  assert(h.file_path === objPath(toNet, instImport.import_id, 'planilha.xlsx'), JSON.stringify(h));
+  assert(h.inconsistencias_path === objPath(toNet, instImport.import_id, 'inconsistencias.xlsx') && h.inconsistencias_total === 7, JSON.stringify(h));
+});
+await test('envio recusado: outro nome de arquivo, outra rede ou importação de outro usuário', async () => {
+  await as('authenticated', ADMIN);
+  await expectError(db.query(`insert into storage.objects (bucket_id, name) values ('importacoes', $1)`, [objPath(toNet, instImport.import_id, 'outro.xlsx')]), 'row-level security');
+  const maNet = (await ownerQuery(`select id from public.networks where sigla = 'ma'`)).rows[0].id;
+  await expectError(db.query(`insert into storage.objects (bucket_id, name) values ('importacoes', $1)`, [objPath(maNet, instImport.import_id, 'planilha.xlsx')]), 'row-level security');
+  await as('authenticated', OPER);
+  await expectError(db.query(`insert into storage.objects (bucket_id, name) values ('importacoes', $1)`, [objPath(toNet, crypto.randomUUID(), 'planilha.xlsx')]), 'row-level security');
+  await expectError(db.query('select public.register_import_files($1)', [instImport.import_id]), 'não encontrada');
+});
+await test('arquivos: a rede baixa; outra rede, superadmin e anônimo não', async () => {
+  const count = async () => (await db.query(`select count(*)::int n from storage.objects where bucket_id = 'importacoes'`)).rows[0].n;
+  await as('authenticated', OPER);
+  assert(await count() === 2, 'operador da rede não vê os arquivos');
+  await as('authenticated', MA_ADMIN);
+  assert(await count() === 0, 'outra rede vê os arquivos');
+  await as('authenticated', SUPER);
+  assert(await count() === 0, 'superadmin vê os arquivos');
+  await as('anon');
+  assert(await count() === 0, 'anônimo vê os arquivos');
+});
+await test('arquivos do histórico não podem ser alterados nem apagados', async () => {
+  await as('authenticated', ADMIN);
+  await db.query(`delete from storage.objects where bucket_id = 'importacoes'`);
+  await db.query(`update storage.objects set name = name || '.x' where bucket_id = 'importacoes'`);
+  const n = (await ownerQuery(`select count(*)::int n from storage.objects where bucket_id = 'importacoes' and name like '%.xlsx'`)).rows[0].n;
+  assert(n === 2, `restaram ${n} arquivos`);
+  // Registrar de novo não sobrescreve
+  const h = (await db.query('select * from public.register_import_files($1, 99)', [instImport.import_id])).rows[0];
+  assert(h.inconsistencias_total === 7, JSON.stringify(h));
+});
+
+console.log('▶ Reforços de segurança');
+await test('sessão sem o segundo fator (aal1) não acessa nada do painel', async () => {
+  await as('authenticated', ADMIN, 'aal1');
+  const flags = (await db.query(`select public.is_staff() s, public.is_admin() a, public.current_network_id() n`)).rows[0];
+  assert(flags.s === false && flags.a === false && flags.n === null, JSON.stringify(flags));
+  for (const t of ['professionals', 'professional_links', 'professionals_overview', 'import_history']) {
+    const n = (await db.query(`select count(*)::int n from public.${t}`)).rows[0].n;
+    assert(n === 0, `${t}: ${n} linhas com aal1`);
+  }
+  const files = (await db.query(`select count(*)::int n from storage.objects where bucket_id = 'importacoes'`)).rows[0].n;
+  assert(files === 0, 'arquivos visíveis com aal1');
+  await expectError(db.query(`select public.export_professionals('{}', 'xlsx')`), 'Acesso não autorizado');
+  await expectError(db.query(`select public.save_professional(null, $1, $2)`, [prof(makeCpf(515151515)), link()]), 'Acesso não autorizado');
+  // o próprio perfil continua legível (a tela sabe que precisa pedir o segundo fator)
+  const me = (await db.query(`select role from public.admin_users where user_id = $1`, [ADMIN])).rows;
+  assert(me.length === 1 && me[0].role === 'admin', 'perfil próprio');
+  await as('authenticated', SUPER, 'aal1');
+  await expectError(db.query(`select public.network_summary()`), 'superadministrador');
+  await expectError(db.query(`select public.audit_log_page()`), 'superadministrador');
+});
+await test('municípios do IBGE: administrador de rede não altera; superadmin sim', async () => {
+  await as('authenticated', MA_ADMIN);
+  await expectError(db.query(`insert into public.ibge_municipios (code, nome, uf_code) values (1799999, 'Teste', 17)`), 'row-level security');
+  const u = await db.query(`update public.ibge_municipios set nome = 'X' where code = 1721000`);
+  const d = await db.query(`delete from public.ibge_municipios where code = 1721000`);
+  assert(u.affectedRows === 0 && d.affectedRows === 0, 'administrador alterou município');
+  await as('authenticated', SUPER);
+  await db.query(`insert into public.ibge_municipios (code, nome, uf_code) values (1799999, 'Teste', 17)`);
+  const s = await db.query(`delete from public.ibge_municipios where code = 1799999`);
+  assert(s.affectedRows === 1, 'superadmin não altera município');
+});
+await test('formulário público: limite de CPFs já cadastrados por conexão (consulta em massa)', async () => {
+  await as('anon');
+  fixedClient = '203.0.113.7';
+  try {
+    for (let i = 0; i < 5; i++) {
+      await expectError(db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf1), link()]), 'CPF já possui cadastro');
+    }
+    await expectError(db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(cpf1), link()]), 'Muitas tentativas');
+    await expectError(db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(makeCpf(818181818)), link()]), 'Muitas tentativas');
+  } finally { fixedClient = null; }
+  // outra conexão continua enviando normalmente
+  const r = await db.query(`select public.submit_public_registration('to', $1, $2) r`, [prof(makeCpf(818181818)), link()]);
+  assert(r.rows[0].r.protocolo, 'envio legítimo bloqueado');
+  const raw = JSON.stringify((await ownerQuery(`select * from private.public_form_attempts`)).rows);
+  assert(!raw.includes('203.0.113.7'), 'IP guardado em claro');
+});
+await test('formulário público: limite de 20 envios por hora por conexão', async () => {
+  await as('anon');
+  fixedClient = '198.51.100.9';
+  try {
+    for (let i = 0; i < 20; i++) {
+      await expectError(db.query(`select public.submit_public_registration('to', $1, $2)`, [prof('12345678900'), link()]), 'CPF inválido');
+    }
+    await expectError(db.query(`select public.submit_public_registration('to', $1, $2)`, [prof(makeCpf(828282828)), link()]), 'Muitas tentativas');
+  } finally { fixedClient = null; }
+});
+await test('formulário público: erros internos não são repassados ao público', async () => {
+  await as('anon');
+  await rawQuery(`select set_config('request.headers', '{"x-forwarded-for":"192.0.2.55"}', false)`);
+  const r = await rawQuery(`select public.submit_public_registration('to', $1, $2) r`, [prof(makeCpf(838383838)), '"texto"']);
+  assert(r.rows[0].r.error && r.rows[0].r.error.message === 'Requisição inválida.', JSON.stringify(r.rows[0].r));
+  await expectError(rawQuery(`select private.submit_public_registration_core('to', $1, $2)`, [prof(makeCpf(838383838)), link()]), 'permission denied');
+  await expectError(rawQuery(`select private.client_hash()`), 'permission denied');
+});
+await test('redefinição de MFA registrada só por administrador; login por qualquer usuário do painel', async () => {
+  await as('authenticated', OPER);
+  await db.query(`select public.log_event('login', 'Acesso ao painel administrativo')`);
+  await expectError(db.query(`select public.log_event('mfa_reset', 'x')`), 'Acesso não autorizado');
+  await expectError(db.query(`select public.log_event('delete', 'x')`), 'Evento inválido');
+  await as('authenticated', ADMIN);
+  await db.query(`select public.log_event('mfa_reset', 'Verificação em duas etapas redefinida')`);
+  const r = (await ownerQuery(`select action from public.audit_logs where entity = 'auth' order by id desc limit 1`)).rows[0];
+  assert(r.action === 'permission', JSON.stringify(r));
+});
+await test('retenção das planilhas: só o serviço (service_role) marca a remoção', async () => {
+  await as('authenticated', ADMIN);
+  await expectError(db.query(`select public.mark_import_files_purged(array[$1]::uuid[])`, [instImport.import_id]), 'permission denied');
+  await db.exec('reset role');
+  await db.exec('set role service_role');
+  const n = (await db.query(`select public.mark_import_files_purged(array[$1]::uuid[]) n`, [instImport.import_id])).rows[0].n;
+  assert(n === 1, `marcou ${n}`);
+  const h = (await ownerQuery(`select file_path, inconsistencias_path, arquivos_removidos_em from public.import_history where id = $1`, [instImport.import_id])).rows[0];
+  assert(h.file_path === null && h.inconsistencias_path === null && h.arquivos_removidos_em, JSON.stringify(h));
+  const a = (await ownerQuery(`select count(*)::int n from public.audit_logs where summary like 'Retenção:%'`)).rows[0].n;
+  assert(a === 1, 'remoção não registrada no histórico');
+  await as('authenticated', ADMIN);
+});
+
+await test('migration 600 pode ser reaplicada sobre ela mesma (sem perder dados)', async () => {
+  await db.exec('reset role');
+  const antes = (await db.query(`select count(*)::int n from public.institutions where dependencia_administrativa is not null`)).rows[0].n;
+  await db.exec(readFileSync(join(dir, '20261211000600_instituicoes_dependencia.sql'), 'utf8'));
+  const depois = (await db.query(`select count(*)::int n from public.institutions where dependencia_administrativa is not null`)).rows[0].n;
+  assert(antes > 0 && antes === depois, `antes ${antes}, depois ${depois}`);
 });
 
 console.log(`\n${passed} teste(s) aprovado(s), ${failed} falha(s).`);

@@ -13,6 +13,7 @@ const HomePage = lazy(() => import('@/screens/public/HomePage'));
 const LoginPage = lazy(() => import('@/screens/auth/LoginPage'));
 const ForgotPasswordPage = lazy(() => import('@/screens/auth/ForgotPasswordPage'));
 const ResetPasswordPage = lazy(() => import('@/screens/auth/ResetPasswordPage'));
+const MfaPage = lazy(() => import('@/screens/auth/MfaPage'));
 const DashboardPage = lazy(() => import('@/modules/dashboard/DashboardPage'));
 const ProfessionalsListPage = lazy(() => import('@/modules/professionals/ProfessionalsListPage'));
 const ProfessionalCreatePage = lazy(() => import('@/modules/professionals/ProfessionalCreatePage'));
@@ -55,6 +56,7 @@ function PanelRoutes({ superadmin }: { superadmin: boolean }) {
       <Route path="/login" element={<LoginPage />} />
       <Route path="/esqueci-senha" element={<ForgotPasswordPage />} />
       <Route path="/redefinir-senha" element={<ResetPasswordPage />} />
+      <Route path="/verificacao" element={<MfaPage />} />
       {/* Endereços antigos (/admin/...) continuam funcionando */}
       <Route path="/admin/*" element={<Navigate to="/" replace />} />
       <Route

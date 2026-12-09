@@ -8,7 +8,8 @@ import { buildCsv, buildXlsx as buildXlsxWith, groupRows, parseWorkbook, type Ex
 import { excelDateSerial } from './officialTemplate';
 
 // Arquivo modelo oficial versionado no projeto
-const TEMPLATE_PATH = 'modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx';
+// Mesma cópia do modelo oficial servida pela aplicação
+const TEMPLATE_PATH = 'public/modelo/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx';
 const templateBuffer = () => { const b = readFileSync(TEMPLATE_PATH); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) as ArrayBuffer; };
 const buildXlsx = (rows: ExportRow[]) => buildXlsxWith(rows, templateBuffer());
 import { isValidCpf } from './validators';
@@ -105,6 +106,18 @@ describe('planilha: exportação e importação', () => {
     expect(text).toContain('20/05/1980');
   });
 
+  it('CSV neutraliza fórmulas (injeção via Excel)', async () => {
+    const text = await buildCsv([row(makeCpf(2), {
+      PROFISSIONAL_DS_LOGRADOURO_RES: '=HYPERLINK("http://x","clique")',
+      PROFISSIONAL_BAIRRO_RES: '+cmd|calc',
+      PROFISSIONAL_NOME_SOCIAL: '@SUM(1)',
+    })]).text();
+    expect(text).toContain(`"'=HYPERLINK(""http://x"",""clique"")"`);
+    expect(text).toContain(";'+cmd|calc;");
+    expect(text).toContain(";'@SUM(1);");
+    expect(text).not.toMatch(/;=|;\+|;@/);
+  });
+
   it('reimporta a própria exportação sem erros (ida e volta)', async () => {
     const cpfA = makeCpf(10203);
     const cpfB = makeCpf(55555);
@@ -145,12 +158,63 @@ describe('planilha: exportação e importação', () => {
     expect(groups.find((g) => g.cpf === makeCpf(888))!.valid).toBe(false);
   });
 
+  it('formação: tipo 0 ou em branco dispensa os demais campos; outro tipo exige a área de conhecimento', async () => {
+    const vazio = { CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA: null, NO_INSTITUICAO_ENSINO_FORMACAO_ACADEMICA: null, NATUREZA_INSTITUICAO_SUPERIOR_PROFISSIONAL: null, ANO_INICIO_FORMACAO_ACADEMICA: null, ANO_CONCLUSAO_FORMACAO_ACADEMICA: null };
+    const blob = await buildXlsx([
+      row(makeCpf(301), { CO_TIPO_FORMACAO_ACADEMICA: 0, ...vazio }),
+      row(makeCpf(302), { CO_TIPO_FORMACAO_ACADEMICA: 2, ...vazio }),
+      row(makeCpf(303), {
+        CO_TIPO_FORMACAO_ACADEMICA: null, PROFISSIONAL_QUILOMBOLA: null, PROFISSIONAL_SEXO: null, PROFISSIONAL_RACA_COR: null,
+        CO_NIVEL_ESCOLARIDADE: null, PROFISSIONAL_DEFICIENCIA: null, CO_TIPO_VINCULO: null, ...vazio,
+      }),
+    ]);
+    const parsed = await parseWorkbook(await toFile(blob, 'formacao.xlsx'), LOOKUPS);
+    const byRow = Object.fromEntries(parsed.rows.map((r) => [r.row, r.errors.map((e) => e.column)]));
+    expect(byRow[4]).toEqual([]);
+    expect(byRow[5]).toEqual(['CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA']);
+    expect(parsed.rows.find((r) => r.row === 5)!.errors[0].message).toMatch(/diferente de 0/);
+    // Tipo em branco equivale a 0 (Não informada)
+    expect(byRow[6]).toEqual([]);
+    expect(parsed.rows.find((r) => r.row === 6)!.values.co_tipo_formacao_academica).toBe('0');
+    const v6 = parsed.rows.find((r) => r.row === 6)!.values;
+    for (const col of ['profissional_quilombola', 'profissional_sexo', 'profissional_raca_cor', 'co_nivel_escolaridade', 'co_tipo_vinculo']) expect(v6[col]).toBe('0');
+    expect(v6.profissional_deficiencia).toEqual(['0']);
+  });
+
+  it('completa CPF sem zeros à esquerda e troca número de residência não numérico por 00', async () => {
+    const cpf = makeCpf(4567); // começa com zeros
+    expect(cpf.startsWith('00')).toBe(true);
+    const formatted = `${cpf.slice(0, 3)}.${cpf.slice(3, 6)}.${cpf.slice(6, 9)}-${cpf.slice(9)}`;
+    const blob = await buildXlsx([
+      row(cpf.replace(/^0+/, ''), { PROFISSIONAL_NU_ENDERECO_RES: 'S/N' }),
+      row(formatted.replace(/^0+/, ''), { PROFISSIONAL_NU_ENDERECO_RES: '12A' }),
+      row(makeCpf(4568), { PROFISSIONAL_NU_ENDERECO_RES: '123' }),
+    ]);
+    const parsed = await parseWorkbook(await toFile(blob, 'cpf.xlsx'), LOOKUPS);
+    const [r4, r5, r6] = parsed.rows;
+    expect(r4.values.profissional_cpf).toBe(cpf);
+    expect(r4.values.profissional_nu_endereco_res).toBe('00');
+    expect(r4.errors.map((e) => e.column)).not.toContain('PROFISSIONAL_CPF');
+    expect(r5.values.profissional_nu_endereco_res).toBe('00');
+    expect(r6.values.profissional_nu_endereco_res).toBe('123');
+  });
+
   it('rejeita planilha sem a estrutura oficial', async () => {
     const ExcelJS = (await import('exceljs')).default;
     const wb = new ExcelJS.Workbook();
     wb.addWorksheet('x').addRow(['NOME', 'CPF']);
     const buf = await wb.xlsx.writeBuffer();
     await expect(parseWorkbook(new File([buf], 'x.xlsx'), LOOKUPS)).rejects.toThrow(/Estrutura não reconhecida/);
+  });
+
+  it('aceita o conteúdo do arquivo (worker), informa o progresso e recusa arquivo inválido', async () => {
+    const blob = await buildXlsx(Array.from({ length: 600 }, (_, i) => row(makeCpf(1000 + i))));
+    const progress: [number, number][] = [];
+    const parsed = await parseWorkbook(await blob.arrayBuffer(), LOOKUPS, (done, total) => progress.push([done, total]));
+    expect(parsed.rows).toHaveLength(600);
+    expect(progress.length).toBeGreaterThanOrEqual(3);
+    expect(progress.at(-1)![0]).toBe(progress.at(-1)![1]);
+    await expect(parseWorkbook(new TextEncoder().encode('não é xlsx').buffer as ArrayBuffer, LOOKUPS)).rejects.toThrow(/Não foi possível ler/);
   });
 
   it('reconhece o modelo oficial vazio', async () => {

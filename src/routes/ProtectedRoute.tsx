@@ -7,10 +7,12 @@ import { EmptyState } from '@/components/ui/States';
 import type { Role } from '@/types';
 
 export function ProtectedRoute({ children }: { children: ReactNode }) {
-  const { session, profile, loading } = useAuth();
+  const { session, profile, loading, mfaVerified } = useAuth();
   const location = useLocation();
   if (loading) return <div className="flex min-h-screen items-center justify-center"><Spinner label="Verificando sessão…" /></div>;
   if (!session || !profile) return <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />;
+  // Verificação em duas etapas obrigatória: sem ela o banco não libera nenhum dado do painel
+  if (!mfaVerified) return <Navigate to="/verificacao" replace state={{ from: location.pathname + location.search }} />;
   return <>{children}</>;
 }
 

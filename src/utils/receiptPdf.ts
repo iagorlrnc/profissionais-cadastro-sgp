@@ -91,7 +91,7 @@ export function buildReceiptData(values: FormValues, ctx: ReceiptContext, meta: 
   const codes = [String(values.co_entidade ?? ''), ...extras].map(onlyDigits).filter(Boolean);
   const lotacoes = codes.map((inep) => ({
     inep,
-    nome: inep === '99999999' ? 'Lotação na rede (sem instituição específica)' : (ctx.institutions.find((i) => i.co_entidade === inep)?.nome ?? 'Instituição não identificada pelo código'),
+    nome: ctx.institutions.find((i) => i.co_entidade === inep)?.nome ?? 'Instituição não identificada pelo código',
   }));
 
   return {

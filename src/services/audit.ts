@@ -10,18 +10,17 @@ export interface AuditQuery {
   pageSize: number;
 }
 
+/** Histórico lido pela função do banco: exige superadmin e oculta os dados pessoais dos cadastros */
 export async function fetchAuditLogs(q: AuditQuery) {
-  let query = supabase.from('audit_logs').select('*', { count: 'exact' });
-  if (q.action) query = query.eq('action', q.action);
-  if (q.user?.trim()) query = query.ilike('user_email', `%${q.user.trim().replace(/[%,()]/g, '')}%`);
-  if (q.from) query = query.gte('created_at', q.from);
-  if (q.to) {
-    const d = new Date(`${q.to}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + 1);
-    query = query.lt('created_at', d.toISOString().slice(0, 10));
-  }
-  const from = (q.page - 1) * q.pageSize;
-  const { data, error, count } = await query.order('created_at', { ascending: false }).range(from, from + q.pageSize - 1);
+  const { data, error } = await supabase.rpc('audit_log_page', {
+    p_action: q.action || null,
+    p_user: q.user?.trim() || null,
+    p_from: q.from || null,
+    p_to: q.to || null,
+    p_offset: (q.page - 1) * q.pageSize,
+    p_limit: q.pageSize,
+  });
   if (error) throw error;
-  return { rows: (data ?? []) as AuditLog[], total: count ?? 0 };
+  const res = (data ?? { rows: [], total: 0 }) as { rows: AuditLog[]; total: number };
+  return { rows: res.rows ?? [], total: Number(res.total ?? 0) };
 }

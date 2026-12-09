@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { Select } from '@/components/ui/Input';
 import { FiltersBar, cleanFilters, useInstitutionOptions } from '@/components/filters/FiltersBar';
 import { listProfessionals } from '@/services/professionals';
+import { fetchStats } from '@/services/stats';
 import { exportProfessionals, type ExportFormat } from '@/services/exports';
 import { useDebounce } from '@/hooks/useDebounce';
 import { FIELDS } from '@/schemas/fields';
@@ -35,8 +36,8 @@ const SUPER_SCOPES: { id: Scope; title: string; description: string }[] = [
   { id: 'filtrados', title: 'Filtrada', description: 'Combine estado, período, município, escolaridade e vínculo.' },
   { id: 'ativos', title: 'Somente ativos', description: 'Profissionais e vínculos com situação “Ativo”, de todas as redes.' },
 ];
-const SUPER_FILTERS: FilterField[] = ['rede', 'period', 'municipio', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
-const NETWORK_FILTERS: FilterField[] = ['search', 'period', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
+const SUPER_FILTERS: FilterField[] = ['rede', 'period', 'municipio', 'dependencia', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
+const NETWORK_FILTERS: FilterField[] = ['search', 'period', 'municipio', 'dependencia', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
 
 export default function ExportPage() {
   const { isSuperadmin } = useAuth();
@@ -61,8 +62,11 @@ export default function ExportPage() {
 
   const disabled = (scope === 'instituicao' && !entidade) || (scope === 'rede' && !rede);
   const count = useQuery({
-    queryKey: ['professionals', 'count', effective],
-    queryFn: () => listProfessionals({ filters: effective, sort: { column: 'profissional_nome', ascending: true }, page: 1, pageSize: 1 }),
+    queryKey: ['professionals', 'count', isSuperadmin, effective],
+    // O superadmin não lê cadastros pela API: a contagem vem dos indicadores agregados
+    queryFn: async () => isSuperadmin
+      ? { total: (await fetchStats(effective)).totals.profissionais }
+      : listProfessionals({ filters: effective, sort: { column: 'profissional_nome', ascending: true }, page: 1, pageSize: 1 }),
     enabled: !disabled,
   });
 

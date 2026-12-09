@@ -9,7 +9,6 @@ import { Field } from '@/components/ui/Field';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { supabase } from '@/integrations/supabase/client';
-import { errorMessage } from '@/utils/errors';
 
 const schema = z.object({ email: z.string().trim().min(1, 'Informe o e-mail.').email('E-mail inválido.') });
 
@@ -22,7 +21,7 @@ export default function ForgotPasswordPage() {
     setError(null);
     const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/redefinir-senha` });
     if (err && !/rate limit/i.test(err.message)) {
-      setError(errorMessage(err));
+      setError(/fetch|network/i.test(err.message) ? 'Não foi possível conectar ao servidor.' : 'Não foi possível enviar o link agora. Tente novamente em alguns minutos.');
       return;
     }
     // Resposta neutra: não revela se o e-mail está cadastrado

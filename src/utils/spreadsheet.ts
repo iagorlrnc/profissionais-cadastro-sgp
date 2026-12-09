@@ -1,4 +1,5 @@
 import type { CellValue, Workbook } from 'exceljs';
+import { loadWorkbook } from './xlsxLoad';
 import { FIELDS, FIELD_BY_KEY, LINK_FIELDS, PROFESSIONAL_FIELDS, type FieldDef } from '@/schemas/fields';
 import { buildProfessionalSchema, toLinkPayload, toProfessionalPayload } from '@/schemas/professional';
 import type { LookupItem } from '@/types';
@@ -34,7 +35,10 @@ export async function buildXlsx(rows: ExportRow[], template?: ArrayBuffer): Prom
 export function buildCsv(rows: ExportRow[]): Blob {
   const esc = (v: string | number | null) => {
     if (v === null || v === undefined) return '';
-    const s = String(v);
+    let s = String(v);
+    // Injeção de fórmula (CSV injection): texto iniciado por = + - @ TAB ou CR seria executado
+    // pelo Excel/LibreOffice como fórmula. O apóstrofo faz a célula ser lida como texto.
+    if (typeof v === 'string' && /^[=+\-@\t\r]/.test(s)) s = `'${s}`;
     return /[";\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
   const lines = [FIELDS.map((d) => d.key).join(';')];
@@ -104,6 +108,12 @@ function cellToString(v: CellValue): string {
   return String(v).trim();
 }
 
+/** Campos cujo valor em branco na planilha equivale ao código 0 (Não informado) */
+const BLANK_AS_ZERO = [
+  'profissional_sexo', 'profissional_raca_cor', 'profissional_quilombola', 'co_nivel_escolaridade',
+  'profissional_deficiencia', 'co_tipo_formacao_academica', 'co_tipo_vinculo',
+];
+
 /** Converte o conteúdo da célula para o valor de formulário do campo */
 function normalize(d: FieldDef, raw: string): string | string[] {
   const v = raw.trim();
@@ -112,8 +122,15 @@ function normalize(d: FieldDef, raw: string): string | string[] {
   }
   if (!v) return '';
   switch (d.kind) {
-    case 'cpf':
-      return /^\d+$/.test(v) ? v.padStart(11, '0') : v;
+    case 'cpf': {
+      // A planilha pode ocultar os zeros à esquerda (célula numérica): completa até 11 dígitos.
+      // Aceita também o CPF com pontuação (000.000.000-00).
+      const digits = /^[\d.\-\s]+$/.test(v) ? v.replace(/\D/g, '') : '';
+      return digits && digits.length <= 11 ? digits.padStart(11, '0') : v;
+    }
+    case 'house':
+      // Número da residência: qualquer valor que não seja só números vira 00 (sem número)
+      return /^\d+$/.test(v) ? v : '00';
     case 'cep':
       return /^\d+$/.test(v) ? v.padStart(8, '0') : v;
     case 'date': {
@@ -142,10 +159,17 @@ function normalize(d: FieldDef, raw: string): string | string[] {
   }
 }
 
-export async function parseWorkbook(file: File, lookups: LookupItem[]): Promise<ParseResult> {
+/** Progresso da análise: linhas de dados já validadas e total de linhas da aba */
+export type ParseProgress = (done: number, total: number) => void;
+
+/** Devolve o controle ao navegador (para a tela continuar respondendo quando a análise roda fora do worker) */
+export const yieldToBrowser = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const YIELD_EVERY = 250;
+
+export async function parseWorkbook(file: File | ArrayBuffer, lookups: LookupItem[], onProgress?: ParseProgress): Promise<ParseResult> {
   const ExcelJS = await loadExcel();
   const wb: Workbook = new ExcelJS.Workbook();
-  await wb.xlsx.load(await file.arrayBuffer());
+  await loadWorkbook(wb, file);
   const ws = wb.worksheets.find((w) => w.state === 'visible') ?? wb.worksheets[0];
   if (!ws) throw new Error('A planilha não possui abas.');
 
@@ -178,7 +202,12 @@ export async function parseWorkbook(file: File, lookups: LookupItem[]): Promise<
   const lookupSet = new Set(lookups.filter((l) => l.active).map((l) => `${l.domain}:${l.code}`));
   const rows: ParsedRow[] = [];
 
-  for (let r = headerRow + 1; r <= ws.rowCount; r++) {
+  const lastRow = ws.rowCount;
+  for (let r = headerRow + 1; r <= lastRow; r++) {
+    if (onProgress && (r - headerRow) % YIELD_EVERY === 0) {
+      onProgress(r - headerRow, lastRow - headerRow);
+      await yieldToBrowser();
+    }
     const row = ws.getRow(r);
     const raw: Record<string, string> = {};
     for (const d of FIELDS) {
@@ -191,6 +220,11 @@ export async function parseWorkbook(file: File, lookups: LookupItem[]): Promise<
 
     const values: Record<string, string | string[]> = {};
     for (const d of FIELDS) values[d.column] = normalize(d, raw[d.key]);
+    // Em branco equivale a 0 (Não informado/Não informada)
+    for (const col of BLANK_AS_ZERO) {
+      const v = values[col];
+      if (Array.isArray(v) ? v.length === 0 : v === '') values[col] = Array.isArray(v) ? ['0'] : '0';
+    }
 
     const errors: ParsedRow['errors'] = [];
     const parsed = schema.safeParse(values);
@@ -212,6 +246,7 @@ export async function parseWorkbook(file: File, lookups: LookupItem[]): Promise<
     rows.push({ row: r, values, errors, cpf: onlyDigits(String(values.profissional_cpf)) });
   }
 
+  onProgress?.(lastRow - headerRow, lastRow - headerRow);
   return { sheetName: ws.name, headerRow, missingColumns: missing, unknownColumns: unknown, rows };
 }
 

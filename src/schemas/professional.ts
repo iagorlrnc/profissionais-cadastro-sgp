@@ -89,9 +89,21 @@ function fieldSchema(d: FieldDef) {
   });
 }
 
+/** O campo condicional é exigido? (ex.: área de conhecimento quando o tipo de formação não é 0) */
+export function isRequiredNow(d: FieldDef, values: Record<string, unknown>): boolean {
+  if (d.required) return true;
+  if (!d.requiredWhen) return false;
+  const dep = String(values[d.requiredWhen.column] ?? '').trim();
+  return dep !== '' && !d.requiredWhen.except.includes(dep);
+}
+
 function crossRules(values: Record<string, unknown>, ctx: z.RefinementCtx, includeLink: boolean) {
   const s = (k: string) => String(values[k] ?? '').trim();
   const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', message, path: [path] });
+
+  for (const d of includeLink ? FIELDS : PROFESSIONAL_FIELDS) {
+    if (d.requiredWhen && !s(d.column) && isRequiredNow(d, values)) issue(d.column, d.requiredWhen.message);
+  }
 
   const uf = s('profissional_co_uf_res');
   const mun = s('profissional_co_municipio_res');

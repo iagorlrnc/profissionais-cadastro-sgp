@@ -42,12 +42,18 @@ supabase/.branches
 carga-dados/
 modelo-planilha/*
 !modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx
+!modelo-planilha/modelo-cadastro-instituicao-ensino.xlsx
 # Planilhas, comprovantes e dumps soltos fora do modelo
 *.xlsx
 !modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx
 !public/modelo/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx
+!modelo-planilha/modelo-cadastro-instituicao-ensino.xlsx
+!public/modelo/modelo-cadastro-instituicao-ensino.xlsx
 *.xls
 *.csv
 comprovante-*.pdf
 *.dump
 *.backup
+
+# Relatórios de auditoria de segurança (descrevem pontos fracos; não publicar)
+docs/auditoria-*

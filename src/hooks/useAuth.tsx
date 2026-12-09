@@ -18,6 +18,10 @@ interface AuthContextValue {
   loading: boolean;
   /** Usuário autenticado no Supabase, mas sem perfil administrativo ativo */
   unauthorized: boolean;
+  /** Sessão confirmada com o segundo fator (aal2): exigida pelo banco para qualquer dado do painel */
+  mfaVerified: boolean;
+  /** Atualiza o nível de verificação após cadastrar/confirmar o segundo fator */
+  refreshMfa: () => Promise<void>;
   recovering: boolean;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
@@ -25,6 +29,11 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
+
+/** Última atividade no painel (para encerrar sessões inativas) */
+const ACTIVITY_KEY = 'sgp.lastActivity';
+const IDLE_LIMIT = 30 * 60 * 1000;
+const touchActivity = () => localStorage.setItem(ACTIVITY_KEY, String(Date.now()));
 
 /** Perfis aceitos em cada portal: o superadmin usa sgp.*; administradores e operadores das redes, consultor.* */
 function allowedIn(portal: Portal, role: Role) {
@@ -62,22 +71,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<AdminUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [recovering, setRecovering] = useState(false);
+  const [aal, setAal] = useState<string | null>(null);
+
+  // Em caso de falha, a sessão fica como não verificada (o banco também não libera dados sem aal2)
+  const readAal = useCallback(async () => {
+    try {
+      const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      setAal(data?.currentLevel ?? null);
+    } catch {
+      setAal(null);
+    }
+  }, []);
 
   const applySession = useCallback(async (s: Session | null) => {
     setSession(s);
     if (!s) {
       setProfile(null);
+      setAal(null);
       setLoading(false);
       return;
     }
     try {
+      await readAal();
       setProfile(await loadProfile(s.user.id));
     } catch {
       setProfile(null);
     } finally {
       setLoading(false);
     }
-  }, [loadProfile]);
+  }, [loadProfile, readAal]);
 
   useEffect(() => {
     let active = true;
@@ -86,6 +108,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     });
     const { data: sub } = supabase.auth.onAuthStateChange((event, s) => {
       if (event === 'PASSWORD_RECOVERY') setRecovering(true);
+      // Login, convite ou link de redefinição: começa uma nova contagem de inatividade
+      if (event === 'SIGNED_IN' || event === 'PASSWORD_RECOVERY' || event === 'MFA_CHALLENGE_VERIFIED') touchActivity();
       if (event === 'SIGNED_OUT') queryClient.clear();
       // Evita chamadas ao Supabase dentro do callback síncrono
       setTimeout(() => {
@@ -99,6 +123,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [applySession, queryClient]);
 
   const signIn = useCallback(async (email: string, password: string) => {
+    touchActivity();
     const { data, error } = await supabase.auth.signInWithPassword({ email, password });
     if (error) throw error;
     const p = await fetchProfile(data.user.id);
@@ -108,15 +133,44 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         : 'Este usuário não possui acesso ao painel administrativo. Procure o administrador do sistema.');
     }
     setProfile(p);
-    void supabase.rpc('log_event', { p_action: 'login', p_summary: portal.kind === 'superadmin' ? 'Acesso ao painel do superadministrador' : 'Acesso ao painel administrativo' });
+    // O acesso é registrado no histórico depois da verificação em duas etapas (tela /verificacao)
   }, [portal]);
 
   const signOut = useCallback(async () => {
     await supabase.auth.signOut();
     setProfile(null);
     setSession(null);
+    setAal(null);
     queryClient.clear();
   }, [queryClient]);
+
+  const refreshMfa = useCallback(async () => {
+    await readAal();
+  }, [readAal]);
+
+  // Sessão inativa por 30 minutos é encerrada (computadores compartilhados nas secretarias e escolas)
+  useEffect(() => {
+    if (!session) return;
+    const idle = () => {
+      const t = Number(localStorage.getItem(ACTIVITY_KEY) ?? 0);
+      return !t || Date.now() - t > IDLE_LIMIT;
+    };
+    if (idle()) {
+      void signOut();
+      return;
+    }
+    let throttle = 0;
+    const onActivity = () => {
+      if (Date.now() - throttle > 15_000) { throttle = Date.now(); touchActivity(); }
+    };
+    const events = ['pointerdown', 'keydown', 'scroll'] as const;
+    events.forEach((e) => window.addEventListener(e, onActivity, { passive: true }));
+    const timer = window.setInterval(() => { if (idle()) void signOut(); }, 60_000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, onActivity));
+      window.clearInterval(timer);
+    };
+  }, [session, signOut]);
 
   const refreshProfile = useCallback(async () => {
     if (session) setProfile(await loadProfile(session.user.id));
@@ -132,12 +186,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       networkId: profile?.network_id ?? null,
       loading,
       unauthorized: !!session && !profile && !loading,
+      mfaVerified: aal === 'aal2',
+      refreshMfa,
       recovering,
       signIn,
       signOut,
       refreshProfile,
     }),
-    [session, profile, loading, recovering, signIn, signOut, refreshProfile],
+    [session, profile, loading, aal, recovering, signIn, signOut, refreshProfile, refreshMfa],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

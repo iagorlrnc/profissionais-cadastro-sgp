@@ -177,7 +177,19 @@ insert into public.ibge_ufs (code, sigla, nome) values
   (50,'MS','Mato Grosso do Sul'),(51,'MT','Mato Grosso'),(52,'GO','Goiás'),(53,'DF','Distrito Federal');
 
 insert into public.system_settings (key, value, description, is_public) values
-  ('org_name',            '"Secretaria de Educação"'::jsonb, 'Nome do órgão exibido no sistema e no formulário público', true),
+  ('org_name',            '"MEC Gestão Presente"'::jsonb, 'Nome da plataforma exibido no domínio principal e nos painéis', true),
   ('public_form_enabled', 'true'::jsonb,  'Formulário público aceitando novos cadastros', true),
   ('public_form_notice',  '"Os dados informados serão utilizados exclusivamente para a gestão dos profissionais da rede de ensino, conforme a Lei Geral de Proteção de Dados (Lei nº 13.709/2018)."'::jsonb, 'Aviso de privacidade exibido no formulário público', true),
   ('default_uf',          'null'::jsonb, 'UF (código IBGE) pré-selecionada no formulário', true);
+
+-- Funções exercidas (CO_FUNCAO) atendidas pela plataforma:
+--   Na instituição de ensino: 10 Diretor(a), 11 Coordenador(a) Pedagógico(a), 12 Secretário(a) Escolar
+--   Na secretaria de educação: 14 Gestor(a)
+-- Os demais códigos oficiais ficam cadastrados, porém inativos: não aparecem no formulário e são
+-- rejeitados em novos cadastros/importações. O superadmin pode reativá-los em "Tabelas auxiliares".
+update public.lookup_tables set active = (code in (10, 11, 12, 14)) where domain = 'funcao';
+
+-- Rede inicial: Tocantins (to.<domínio>). Novas redes são criadas pelo superadmin.
+insert into public.networks (uf_code, sigla, nome, form_enabled, form_notice) values
+  (17, 'to', 'MEC Gestão Presente - Tocantins', true,
+   'Os dados informados serão utilizados exclusivamente para a gestão dos profissionais da rede de ensino, conforme a Lei Geral de Proteção de Dados (Lei nº 13.709/2018).');

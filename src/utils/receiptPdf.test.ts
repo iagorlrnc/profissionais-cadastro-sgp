@@ -25,7 +25,7 @@ const values = (): FormValues => ({
   profissional_cep_res: '77006-014',
   profissional_deficiencia: ['1', '9'],
   co_entidade: '17000001',
-  co_entidades_adicionais: ['99999999', '17000555'],
+  co_entidades_adicionais: ['17000444', '17000555'],
   co_funcao: '10',
   carga_horaria_semanal: '40',
 });
@@ -51,7 +51,7 @@ describe('comprovante em PDF', () => {
     expect(d.sections.flatMap((s) => s.rows).some(([, v]) => v.includes('17000001'))).toBe(false);
     expect(d.lotacoes).toEqual([
       { inep: '17000001', nome: 'Escola Estadual Alfa' },
-      { inep: '99999999', nome: 'Lotação na rede (sem instituição específica)' },
+      { inep: '17000444', nome: 'Instituição não identificada pelo código' },
       { inep: '17000555', nome: 'Instituição não identificada pelo código' },
     ]);
   });

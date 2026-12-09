@@ -1,7 +1,109 @@
 -- =============================================================================
--- Views de consulta e funções RPC (operações controladas no backend)
+-- Visões e RPCs
+--   * Visões com security_invoker: respeitam o RLS de quem consulta.
+--   * RPCs SECURITY DEFINER verificam explicitamente o perfil e a rede do usuário.
 -- =============================================================================
 
+-- -----------------------------------------------------------------------------
+-- Visões
+-- -----------------------------------------------------------------------------
+create view public.professionals_overview with (security_invoker = true) as
+select
+  p.id,
+  p.profissional_cpf,
+  p.profissional_nome,
+  p.profissional_nome_social,
+  p.profissional_telefone,
+  p.profissional_e_mail,
+  p.profissional_co_uf_res,
+  p.profissional_co_municipio_res,
+  coalesce(m.nome, p.profissional_co_municipio_res::text) as municipio_nome,
+  p.co_nivel_escolaridade,
+  esc.description as escolaridade,
+  p.co_tipo_formacao_academica,
+  tf.description  as formacao,
+  p.origem,
+  p.created_at,
+  p.updated_at,
+  coalesce(agg.entidades, '{}')      as entidades,
+  coalesce(agg.tipos_vinculo, '{}')  as tipos_vinculo,
+  coalesce(agg.situacoes, '{}')      as situacoes,
+  coalesce(agg.total, 0)             as total_vinculos,
+  coalesce(1 = any (agg.situacoes), false) as ativo,
+  pl.co_entidade                     as entidade_principal,
+  inst.nome                          as instituicao_principal,
+  pl.co_tipo_vinculo,
+  tv.description                     as tipo_vinculo,
+  pl.situacao_vinculo_profissional_rede,
+  sv.description                     as situacao_vinculo,
+  p.protocolo,
+  p.network_id,
+  n.sigla                            as rede_sigla,
+  n.nome                             as rede_nome
+from public.professionals p
+join public.networks n on n.id = p.network_id
+left join lateral (
+  select array_agg(distinct l.co_entidade::text) as entidades,
+         array_agg(distinct l.co_tipo_vinculo) as tipos_vinculo,
+         array_agg(distinct l.situacao_vinculo_profissional_rede) as situacoes,
+         count(*)::int as total
+  from public.professional_links l where l.professional_id = p.id
+) agg on true
+left join lateral (
+  select l.* from public.professional_links l
+  where l.professional_id = p.id
+  order by (l.situacao_vinculo_profissional_rede = 1) desc, l.data_inicio_vinculo_profissional_rede desc, l.created_at desc
+  limit 1
+) pl on true
+left join public.institutions inst on inst.id = pl.institution_id
+left join public.ibge_municipios m on m.code = p.profissional_co_municipio_res
+left join public.lookup_tables esc on esc.domain = 'nivel_escolaridade' and esc.code = p.co_nivel_escolaridade
+left join public.lookup_tables tf  on tf.domain  = 'tipo_formacao_academica' and tf.code = p.co_tipo_formacao_academica
+left join public.lookup_tables tv  on tv.domain  = 'tipo_vinculo' and tv.code = pl.co_tipo_vinculo
+left join public.lookup_tables sv  on sv.domain  = 'situacao_vinculo' and sv.code = pl.situacao_vinculo_profissional_rede;
+
+create view public.links_overview with (security_invoker = true) as
+select
+  l.*,
+  p.profissional_nome,
+  p.profissional_cpf,
+  i.nome as instituicao_nome,
+  tv.description as tipo_vinculo,
+  sv.description as situacao_vinculo,
+  fn.description as funcao,
+  (l.situacao_vinculo_profissional_rede = 1) as ativo,
+  p.protocolo,
+  n.sigla as rede_sigla
+from public.professional_links l
+join public.professionals p on p.id = l.professional_id
+join public.networks n on n.id = l.network_id
+left join public.institutions i on i.id = l.institution_id
+left join public.lookup_tables tv on tv.domain = 'tipo_vinculo' and tv.code = l.co_tipo_vinculo
+left join public.lookup_tables sv on sv.domain = 'situacao_vinculo' and sv.code = l.situacao_vinculo_profissional_rede
+left join public.lookup_tables fn on fn.domain = 'funcao' and fn.code = l.co_funcao;
+
+create view public.institutions_overview with (security_invoker = true) as
+select
+  i.*,
+  m.nome as municipio_nome,
+  (select count(*) from public.professional_links l where l.institution_id = i.id)::int as total_vinculos,
+  (select count(*) from public.professional_links l where l.institution_id = i.id
+      and l.situacao_vinculo_profissional_rede = 1)::int as vinculos_ativos,
+  n.sigla as rede_sigla
+from public.institutions i
+join public.networks n on n.id = i.network_id
+left join public.ibge_municipios m on m.code = i.co_municipio
+where (select public.is_superadmin()) or i.network_id = (select public.current_network_id());
+
+revoke all on public.professionals_overview, public.links_overview, public.institutions_overview from anon;
+grant select on public.professionals_overview, public.links_overview, public.institutions_overview to authenticated;
+
+-- -----------------------------------------------------------------------------
+-- RPCs e funções de apoio
+-- -----------------------------------------------------------------------------
+-- =============================================================================
+-- Views de consulta e funções RPC (operações controladas no backend)
+-- =============================================================================
 -- -----------------------------------------------------------------------------
 -- Campos permitidos (whitelist) — nomes técnicos da planilha
 -- -----------------------------------------------------------------------------
@@ -41,39 +143,6 @@ returns void language plpgsql set search_path = '' as $$
 begin
   raise exception using errcode = p_code, message = p_message,
     detail = jsonb_build_object(p_field, p_message)::text, hint = 'VALIDATION';
-end $$;
-
-create or replace function private.insert_professional(j jsonb, p_origem text)
-returns uuid language plpgsql set search_path = '' as $$
-declare
-  r public.professionals;
-  v_id uuid;
-begin
-  r := jsonb_populate_record(null::public.professionals, private.pick(j, private.professional_fields()));
-  insert into public.professionals (
-    profissional_cpf, profissional_nome, profissional_nome_social, profissional_dt_nascimento,
-    profissional_sexo, profissional_genero, profissional_raca_cor, profissional_quilombola,
-    profissional_nacionalidade, profissional_telefone, profissional_e_mail, co_nivel_escolaridade,
-    co_tipo_ensino_medio, natureza_instituicao_medio_profissional, profissional_co_uf_res,
-    profissional_co_municipio_res, profissional_ds_logradouro_res, profissional_nu_endereco_res,
-    profissional_bairro_res, profissional_cep_res, profissional_localizacao_geografica,
-    profissional_localizacao_diferenciada, profissional_deficiencia, co_tipo_formacao_academica,
-    co_area_conhecimento_formacao_academica, no_instituicao_ensino_formacao_academica,
-    natureza_instituicao_superior_profissional, ano_inicio_formacao_academica, ano_conclusao_formacao_academica,
-    origem)
-  values (
-    r.profissional_cpf, r.profissional_nome, r.profissional_nome_social, r.profissional_dt_nascimento,
-    r.profissional_sexo, r.profissional_genero, r.profissional_raca_cor, r.profissional_quilombola,
-    r.profissional_nacionalidade, r.profissional_telefone, r.profissional_e_mail, r.co_nivel_escolaridade,
-    r.co_tipo_ensino_medio, r.natureza_instituicao_medio_profissional, r.profissional_co_uf_res,
-    r.profissional_co_municipio_res, r.profissional_ds_logradouro_res, r.profissional_nu_endereco_res,
-    r.profissional_bairro_res, r.profissional_cep_res, r.profissional_localizacao_geografica,
-    r.profissional_localizacao_diferenciada, r.profissional_deficiencia, r.co_tipo_formacao_academica,
-    r.co_area_conhecimento_formacao_academica, r.no_instituicao_ensino_formacao_academica,
-    r.natureza_instituicao_superior_profissional, r.ano_inicio_formacao_academica, r.ano_conclusao_formacao_academica,
-    p_origem)
-  returning id into v_id;
-  return v_id;
 end $$;
 
 create or replace function private.update_professional(p_id uuid, j jsonb)
@@ -154,76 +223,32 @@ begin
   return 'updated';
 end $$;
 
-create or replace function private.require_staff()
-returns void language plpgsql stable set search_path = '' as $$
-begin
-  if not public.is_staff() then
-    raise exception 'Acesso não autorizado.' using errcode = '42501';
-  end if;
-end $$;
-
--- -----------------------------------------------------------------------------
--- Formulário público — única forma de inserção sem autenticação
--- -----------------------------------------------------------------------------
-create or replace function public.submit_public_registration(p_professional jsonb, p_link jsonb)
-returns jsonb language plpgsql security definer set search_path = '' as $$
-declare
-  v_enabled boolean;
-  v_id uuid;
-  v_cpf text;
-begin
-  select coalesce((s.value #>> '{}')::boolean, false) into v_enabled
-    from public.system_settings s where s.key = 'public_form_enabled';
-  if not coalesce(v_enabled, false) then
-    raise exception 'O formulário de cadastro está temporariamente indisponível.' using errcode = 'P0001', hint = 'FORM_DISABLED';
-  end if;
-  if p_professional is null or jsonb_typeof(p_professional) <> 'object'
-     or p_link is null or jsonb_typeof(p_link) <> 'object' then
-    raise exception 'Requisição inválida.' using errcode = '22023';
-  end if;
-  if length(p_professional::text) + length(p_link::text) > 20000 then
-    raise exception 'Requisição muito grande.' using errcode = '22023';
-  end if;
-
-  v_cpf := private.digits(p_professional ->> 'profissional_cpf');
-  if exists (select 1 from public.professionals p where p.profissional_cpf = v_cpf) then
-    perform private.validation_error('PROFISSIONAL_CPF',
-      'Este CPF já possui cadastro. Para atualizar seus dados, procure a secretaria de educação.', '23505');
-  end if;
-
-  v_id := private.insert_professional(p_professional, 'publico');
-  perform private.upsert_link(v_id, p_link);
-
-  return jsonb_build_object(
-    'protocolo', upper(substr(replace(v_id::text, '-', ''), 1, 10)),
-    'registrado_em', now());
-exception
-  when unique_violation then
-    if sqlerrm like '%profissional_cpf%' or sqlerrm like '%professionals_profissional_cpf_key%' then
-      perform private.validation_error('PROFISSIONAL_CPF',
-        'Este CPF já possui cadastro. Para atualizar seus dados, procure a secretaria de educação.', '23505');
-    end if;
-    raise;
-end $$;
-
--- -----------------------------------------------------------------------------
--- Cadastro/edição pela equipe (atômico)
--- -----------------------------------------------------------------------------
 create or replace function public.save_professional(p_id uuid, p_professional jsonb, p_link jsonb default null)
 returns uuid language plpgsql security definer set search_path = '' as $$
 declare
   v_id uuid := p_id;
   v_cpf text := private.digits(p_professional ->> 'profissional_cpf');
+  v_net uuid;
+  v_link jsonb;
 begin
   perform private.require_staff();
-  if exists (select 1 from public.professionals p where p.profissional_cpf = v_cpf and p.id is distinct from p_id) then
+  if v_id is null then
+    v_net := private.require_network();
+  else
+    perform private.require_professional_access(v_id);
+    select p.network_id into v_net from public.professionals p where p.id = v_id;
+  end if;
+  if exists (select 1 from public.professionals p
+              where p.profissional_cpf = v_cpf and p.network_id = v_net and p.id is distinct from p_id) then
     perform private.validation_error('PROFISSIONAL_CPF', 'Já existe um profissional cadastrado com este CPF.', '23505');
   end if;
 
   if v_id is null then
-    v_id := private.insert_professional(p_professional, 'admin');
-    if p_link is not null and jsonb_typeof(p_link) = 'object' then
-      perform private.upsert_link(v_id, p_link);
+    v_id := private.insert_professional(p_professional, 'admin', v_net);
+    if p_link is not null and jsonb_typeof(p_link) in ('object', 'array') then
+      for v_link in select * from private.link_list(p_link) loop
+        perform private.upsert_link(v_id, v_link);
+      end loop;
     end if;
   else
     perform private.update_professional(v_id, p_professional);
@@ -235,9 +260,7 @@ create or replace function public.save_link(p_professional_id uuid, p_link jsonb
 returns void language plpgsql security definer set search_path = '' as $$
 begin
   perform private.require_staff();
-  if not exists (select 1 from public.professionals p where p.id = p_professional_id) then
-    raise exception 'Profissional não encontrado.' using errcode = 'P0002';
-  end if;
+  perform private.require_professional_access(p_professional_id);
   if p_link_id is null and exists (
       select 1 from public.professional_links l
        where l.professional_id = p_professional_id
@@ -252,93 +275,7 @@ exception
     perform private.validation_error('CO_FUNCAO', 'Este profissional já possui vínculo nesta instituição, função e data de ingresso.', '23505');
 end $$;
 
--- -----------------------------------------------------------------------------
--- Visões de consulta (respeitam RLS de quem consulta)
--- -----------------------------------------------------------------------------
-create or replace view public.professionals_overview with (security_invoker = true) as
-select
-  p.id,
-  p.profissional_cpf,
-  p.profissional_nome,
-  p.profissional_nome_social,
-  p.profissional_telefone,
-  p.profissional_e_mail,
-  p.profissional_co_uf_res,
-  p.profissional_co_municipio_res,
-  coalesce(m.nome, p.profissional_co_municipio_res::text) as municipio_nome,
-  p.co_nivel_escolaridade,
-  esc.description as escolaridade,
-  p.co_tipo_formacao_academica,
-  tf.description  as formacao,
-  p.origem,
-  p.created_at,
-  p.updated_at,
-  coalesce(agg.entidades, '{}')      as entidades,
-  coalesce(agg.tipos_vinculo, '{}')  as tipos_vinculo,
-  coalesce(agg.situacoes, '{}')      as situacoes,
-  coalesce(agg.total, 0)             as total_vinculos,
-  coalesce(1 = any (agg.situacoes), false) as ativo,
-  pl.co_entidade                     as entidade_principal,
-  inst.nome                          as instituicao_principal,
-  pl.co_tipo_vinculo,
-  tv.description                     as tipo_vinculo,
-  pl.situacao_vinculo_profissional_rede,
-  sv.description                     as situacao_vinculo
-from public.professionals p
-left join lateral (
-  select array_agg(distinct l.co_entidade::text) as entidades,
-         array_agg(distinct l.co_tipo_vinculo) as tipos_vinculo,
-         array_agg(distinct l.situacao_vinculo_profissional_rede) as situacoes,
-         count(*)::int as total
-  from public.professional_links l where l.professional_id = p.id
-) agg on true
-left join lateral (
-  select l.* from public.professional_links l
-  where l.professional_id = p.id
-  order by (l.situacao_vinculo_profissional_rede = 1) desc, l.data_inicio_vinculo_profissional_rede desc, l.created_at desc
-  limit 1
-) pl on true
-left join public.institutions inst on inst.id = pl.institution_id
-left join public.ibge_municipios m on m.code = p.profissional_co_municipio_res
-left join public.lookup_tables esc on esc.domain = 'nivel_escolaridade' and esc.code = p.co_nivel_escolaridade
-left join public.lookup_tables tf  on tf.domain  = 'tipo_formacao_academica' and tf.code = p.co_tipo_formacao_academica
-left join public.lookup_tables tv  on tv.domain  = 'tipo_vinculo' and tv.code = pl.co_tipo_vinculo
-left join public.lookup_tables sv  on sv.domain  = 'situacao_vinculo' and sv.code = pl.situacao_vinculo_profissional_rede;
-
-create or replace view public.links_overview with (security_invoker = true) as
-select
-  l.*,
-  p.profissional_nome,
-  p.profissional_cpf,
-  i.nome as instituicao_nome,
-  tv.description as tipo_vinculo,
-  sv.description as situacao_vinculo,
-  fn.description as funcao,
-  (l.situacao_vinculo_profissional_rede = 1) as ativo
-from public.professional_links l
-join public.professionals p on p.id = l.professional_id
-left join public.institutions i on i.id = l.institution_id
-left join public.lookup_tables tv on tv.domain = 'tipo_vinculo' and tv.code = l.co_tipo_vinculo
-left join public.lookup_tables sv on sv.domain = 'situacao_vinculo' and sv.code = l.situacao_vinculo_profissional_rede
-left join public.lookup_tables fn on fn.domain = 'funcao' and fn.code = l.co_funcao;
-
-create or replace view public.institutions_overview with (security_invoker = true) as
-select
-  i.*,
-  m.nome as municipio_nome,
-  (select count(*) from public.professional_links l where l.institution_id = i.id)::int as total_vinculos,
-  (select count(*) from public.professional_links l where l.institution_id = i.id
-      and l.situacao_vinculo_profissional_rede = 1)::int as vinculos_ativos
-from public.institutions i
-left join public.ibge_municipios m on m.code = i.co_municipio;
-
-revoke all on public.professionals_overview, public.links_overview, public.institutions_overview from anon;
-
--- -----------------------------------------------------------------------------
--- Filtros compartilhados (listagem, exportação e estatísticas)
--- f: { search, municipio, entidade, escolaridade, situacao, tipo_vinculo,
---      ativos (bool), created_from (date), created_to (date) }
--- -----------------------------------------------------------------------------
+-- Filtros compartilhados: sempre limitados às redes acessíveis; superadmin pode filtrar por "rede"
 create or replace function private.filtered_professionals(f jsonb)
 returns setof uuid language plpgsql stable set search_path = '' as $$
 declare
@@ -352,11 +289,20 @@ declare
   v_ativos boolean := coalesce((f ->> 'ativos')::boolean, false);
   v_from date := nullif(f ->> 'created_from', '')::date;
   v_to date := nullif(f ->> 'created_to', '')::date;
+  v_rede uuid := nullif(f ->> 'rede', '')::uuid;
+  v_super boolean := public.is_superadmin();
+  v_mine uuid := public.current_network_id();
 begin
+  if not v_super and v_mine is null then
+    return;
+  end if;
   return query
   select p.id from public.professionals p
-  where (v_search is null
+  where (v_super or p.network_id = v_mine)
+    and (v_rede is null or p.network_id = v_rede)
+    and (v_search is null
          or (v_digits is not null and length(v_digits) >= 3 and v_search ~ '^[0-9.\- ]+$' and p.profissional_cpf like v_digits || '%')
+         or (v_search ~* '^[0-9a-f]{10}$' and p.protocolo = upper(v_search))
          or p.profissional_nome ilike '%' || v_search || '%'
          or p.profissional_nome_social ilike '%' || v_search || '%')
     and (v_mun is null or p.profissional_co_municipio_res = v_mun)
@@ -369,9 +315,6 @@ begin
     and (not v_ativos or exists (select 1 from public.professional_links l where l.professional_id = p.id and l.situacao_vinculo_profissional_rede = 1));
 end $$;
 
--- -----------------------------------------------------------------------------
--- Estatísticas (dashboard, estatísticas e relatórios) — somente equipe
--- -----------------------------------------------------------------------------
 create or replace function public.professional_stats(p_filters jsonb default '{}'::jsonb)
 returns jsonb language plpgsql stable security definer set search_path = '' as $$
 declare
@@ -381,11 +324,16 @@ declare
   v_tipo int := nullif(f ->> 'tipo_vinculo', '')::int;
   v_from date := nullif(f ->> 'created_from', '')::date;
   v_to date := nullif(f ->> 'created_to', '')::date;
+  v_rede uuid := nullif(f ->> 'rede', '')::uuid;
+  v_super boolean;
+  v_mine uuid;
   v_start date;
   v_end date;
   result jsonb;
 begin
   perform private.require_staff();
+  v_super := public.is_superadmin();
+  v_mine := public.current_network_id();
 
   v_end := date_trunc('month', coalesce(v_to, current_date))::date;
   v_start := date_trunc('month', coalesce(v_from, (v_end - interval '11 months')::date))::date;
@@ -412,9 +360,14 @@ begin
       'ativos', (select count(*) from p where exists (
           select 1 from public.professional_links x where x.professional_id = p.id and x.situacao_vinculo_profissional_rede = 1)),
       'vinculos', (select count(*) from l),
-      'instituicoes', (select count(*) from public.institutions i where i.active),
-      'cadastros_mes', (select count(*) from p where p.created_at >= date_trunc('month', now()))
+      'instituicoes', (select count(*) from public.institutions i
+                        where i.active and (v_super or i.network_id = v_mine) and (v_rede is null or i.network_id = v_rede)),
+      'cadastros_mes', (select count(*) from p where p.created_at >= date_trunc('month', now())),
+      'redes', (select count(distinct p.network_id) from p)
     ),
+    'por_rede', (select coalesce(jsonb_agg(jsonb_build_object('code', n.sigla, 'label', n.nome, 'total', g.total) order by g.total desc), '[]')
+                 from (select network_id, count(*) total from p group by 1) g
+                 join public.networks n on n.id = g.network_id),
     'por_sexo', (select coalesce(jsonb_agg(jsonb_build_object('code', g.code, 'label', coalesce(lk.description, 'Código ' || g.code), 'total', g.total) order by g.total desc), '[]')
                  from (select profissional_sexo code, count(*) total from p group by 1) g
                  left join lk on lk.domain = 'sexo' and lk.code = g.code),
@@ -451,9 +404,9 @@ begin
     'por_municipio', (select coalesce(jsonb_agg(jsonb_build_object('code', g.code, 'label', coalesce(m.nome, g.code::text), 'total', g.total) order by g.total desc), '[]')
                  from (select profissional_co_municipio_res code, count(*) total from p group by 1 order by 2 desc limit 15) g
                  left join public.ibge_municipios m on m.code = g.code),
-    'por_instituicao', (select coalesce(jsonb_agg(jsonb_build_object('code', g.code, 'label', coalesce(i.nome, 'INEP ' || g.code), 'total', g.total) order by g.total desc), '[]')
-                 from (select co_entidade::text code, count(distinct professional_id) total from l group by 1 order by 2 desc limit 15) g
-                 left join public.institutions i on i.co_entidade = g.code),
+    'por_instituicao', (select coalesce(jsonb_agg(jsonb_build_object('code', i.co_entidade, 'label', coalesce(i.nome, 'INEP ' || i.co_entidade), 'total', g.total) order by g.total desc), '[]')
+                 from (select institution_id, count(distinct professional_id) total from l group by 1 order by 2 desc limit 15) g
+                 join public.institutions i on i.id = g.institution_id),
     'por_faixa_etaria', (select coalesce(jsonb_agg(jsonb_build_object('code', g.ord, 'label', g.faixa, 'total', g.total) order by g.ord), '[]')
                  from (select case when a < 25 then 1 when a < 35 then 2 when a < 45 then 3 when a < 55 then 4 when a < 65 then 5 else 6 end ord,
                               case when a < 25 then 'Até 24 anos' when a < 35 then '25 a 34 anos' when a < 45 then '35 a 44 anos'
@@ -549,16 +502,13 @@ begin
   return rows;
 end $$;
 
--- -----------------------------------------------------------------------------
--- Importação de planilhas — processa lotes; cada registro em subtransação
--- p_records: [{ "rows": [4,5], "professional": {...}, "links": [{"row": 4, "data": {...}}] }]
--- -----------------------------------------------------------------------------
 create or replace function public.import_professionals(
   p_import_id uuid, p_file_name text, p_mode text, p_records jsonb,
   p_total_rows int default null, p_final boolean default true)
 returns jsonb language plpgsql security definer set search_path = '' as $$
 declare
   v_import uuid := p_import_id;
+  v_net uuid;
   rec jsonb;
   lnk jsonb;
   v_prof uuid;
@@ -569,7 +519,7 @@ declare
   v_detail text;
   v_hist public.import_history;
 begin
-  perform private.require_staff();
+  v_net := private.require_network();
   if p_mode not in ('skip', 'update') then
     raise exception 'Modo de importação inválido.' using errcode = '22023';
   end if;
@@ -578,17 +528,18 @@ begin
   end if;
 
   if v_import is null then
-    insert into public.import_history (user_id, user_email, file_name, mode, total_rows, status)
-    values (auth.uid(), private.actor_email(), left(coalesce(p_file_name, 'planilha.xlsx'), 255), p_mode, coalesce(p_total_rows, 0), 'parcial')
+    insert into public.import_history (user_id, user_email, file_name, mode, total_rows, status, network_id)
+    values (auth.uid(), private.actor_email(), left(coalesce(p_file_name, 'planilha.xlsx'), 255), p_mode, coalesce(p_total_rows, 0), 'parcial', v_net)
     returning id into v_import;
-  elsif not exists (select 1 from public.import_history h where h.id = v_import and h.user_id = auth.uid()) then
+  elsif not exists (select 1 from public.import_history h where h.id = v_import and h.user_id = auth.uid() and h.network_id = v_net) then
     raise exception 'Importação não encontrada.' using errcode = 'P0002';
   end if;
 
   for rec in select * from jsonb_array_elements(p_records) loop
     begin
       v_cpf := private.digits(rec #>> '{professional,profissional_cpf}');
-      select p.id into v_prof from public.professionals p where p.profissional_cpf = v_cpf;
+      v_prof := null;
+      select p.id into v_prof from public.professionals p where p.profissional_cpf = v_cpf and p.network_id = v_net;
 
       if v_prof is not null and p_mode = 'skip' then
         c_skip := c_skip + 1;
@@ -596,7 +547,7 @@ begin
       end if;
 
       if v_prof is null then
-        v_prof := private.insert_professional(rec -> 'professional', 'importacao');
+        v_prof := private.insert_professional(rec -> 'professional', 'importacao', v_net);
         c_ins := c_ins + 1;
       else
         perform private.update_professional(v_prof, rec -> 'professional');
@@ -632,26 +583,26 @@ begin
   returning * into v_hist;
 
   if p_final then
-    insert into public.audit_logs (user_id, user_email, action, entity, entity_id, summary, new_data)
+    insert into public.audit_logs (user_id, user_email, action, entity, entity_id, summary, new_data, network_id)
     values (auth.uid(), private.actor_email(), 'import', 'import_history', v_import::text,
             format('Importação de planilha "%s": %s novo(s), %s atualizado(s), %s ignorado(s), %s com erro',
                    v_hist.file_name, v_hist.inserted, v_hist.updated, v_hist.skipped, v_hist.failed),
             jsonb_build_object('arquivo', v_hist.file_name, 'modo', v_hist.mode, 'linhas', v_hist.total_rows,
                                'inseridos', v_hist.inserted, 'atualizados', v_hist.updated,
-                               'vinculos', v_hist.links_created, 'ignorados', v_hist.skipped, 'falhas', v_hist.failed));
+                               'vinculos', v_hist.links_created, 'ignorados', v_hist.skipped, 'falhas', v_hist.failed),
+            v_net);
   end if;
 
   return jsonb_build_object('import_id', v_import, 'inserted', c_ins, 'updated', c_upd, 'links_created', c_links,
                             'skipped', c_skip, 'failed', c_fail, 'errors', errs, 'status', v_hist.status);
 end $$;
 
--- CPFs já existentes (para identificar duplicidades na prévia da importação)
 create or replace function public.existing_cpfs(p_cpfs text[])
 returns text[] language sql stable security definer set search_path = '' as $$
-  select case when public.is_staff() then
-    coalesce(array_agg(p.profissional_cpf::text), '{}') else '{}' end
+  select coalesce(array_agg(p.profissional_cpf::text), '{}')
   from public.professionals p
-  where p.profissional_cpf = any (p_cpfs)
+  where public.is_staff() and p.network_id = public.current_network_id()
+    and p.profissional_cpf = any (p_cpfs)
 $$;
 
 -- -----------------------------------------------------------------------------
@@ -668,13 +619,159 @@ begin
   values (auth.uid(), private.actor_email(), p_action, 'auth', left(p_summary, 300));
 end $$;
 
+-- Vários códigos INEP no mesmo cadastro.
+-- O formulário envia p_link como objeto (um vínculo) ou como lista de vínculos com os mesmos
+-- dados, mudando apenas CO_ENTIDADE. Cada vínculo vira uma linha na planilha exportada.
+create or replace function private.link_list(p_link jsonb)
+returns setof jsonb language plpgsql immutable set search_path = '' as $$
+declare
+  n int;
+begin
+  if p_link is null then
+    return;
+  end if;
+  if jsonb_typeof(p_link) = 'object' then
+    return next p_link;
+    return;
+  end if;
+  if jsonb_typeof(p_link) <> 'array' then
+    raise exception 'Requisição inválida.' using errcode = '22023';
+  end if;
+  n := jsonb_array_length(p_link);
+  if n = 0 then
+    raise exception 'Requisição inválida.' using errcode = '22023';
+  end if;
+  if n > 20 then
+    perform private.validation_error('CO_ENTIDADE', 'Informe no máximo 20 códigos INEP por cadastro.', '22023');
+  end if;
+  if exists (select 1 from jsonb_array_elements(p_link) e where jsonb_typeof(e) <> 'object') then
+    raise exception 'Requisição inválida.' using errcode = '22023';
+  end if;
+  if (select count(distinct private.digits(e ->> 'co_entidade')) from jsonb_array_elements(p_link) e) < n then
+    perform private.validation_error('CO_ENTIDADE', 'Há códigos INEP repetidos.', '22023');
+  end if;
+  return query select e from jsonb_array_elements(p_link) e;
+end $$;
+
+create function private.insert_professional(j jsonb, p_origem text, p_network uuid)
+returns uuid language plpgsql set search_path = '' as $$
+declare
+  r public.professionals;
+  v_id uuid;
+begin
+  r := jsonb_populate_record(null::public.professionals, private.pick(j, private.professional_fields()));
+  insert into public.professionals (
+    profissional_cpf, profissional_nome, profissional_nome_social, profissional_dt_nascimento,
+    profissional_sexo, profissional_genero, profissional_raca_cor, profissional_quilombola,
+    profissional_nacionalidade, profissional_telefone, profissional_e_mail, co_nivel_escolaridade,
+    co_tipo_ensino_medio, natureza_instituicao_medio_profissional, profissional_co_uf_res,
+    profissional_co_municipio_res, profissional_ds_logradouro_res, profissional_nu_endereco_res,
+    profissional_bairro_res, profissional_cep_res, profissional_localizacao_geografica,
+    profissional_localizacao_diferenciada, profissional_deficiencia, co_tipo_formacao_academica,
+    co_area_conhecimento_formacao_academica, no_instituicao_ensino_formacao_academica,
+    natureza_instituicao_superior_profissional, ano_inicio_formacao_academica, ano_conclusao_formacao_academica,
+    origem, network_id)
+  values (
+    r.profissional_cpf, r.profissional_nome, r.profissional_nome_social, r.profissional_dt_nascimento,
+    r.profissional_sexo, r.profissional_genero, r.profissional_raca_cor, r.profissional_quilombola,
+    r.profissional_nacionalidade, r.profissional_telefone, r.profissional_e_mail, r.co_nivel_escolaridade,
+    r.co_tipo_ensino_medio, r.natureza_instituicao_medio_profissional, r.profissional_co_uf_res,
+    r.profissional_co_municipio_res, r.profissional_ds_logradouro_res, r.profissional_nu_endereco_res,
+    r.profissional_bairro_res, r.profissional_cep_res, r.profissional_localizacao_geografica,
+    r.profissional_localizacao_diferenciada, r.profissional_deficiencia, r.co_tipo_formacao_academica,
+    r.co_area_conhecimento_formacao_academica, r.no_instituicao_ensino_formacao_academica,
+    r.natureza_instituicao_superior_profissional, r.ano_inicio_formacao_academica, r.ano_conclusao_formacao_academica,
+    p_origem, p_network)
+  returning id into v_id;
+  return v_id;
+end $$;
+
+-- Profissional acessível ao usuário (as funções SECURITY DEFINER não passam pela RLS)
+create or replace function private.require_professional_access(p_id uuid)
+returns void language plpgsql stable set search_path = '' as $$
+begin
+  if not exists (select 1 from public.professionals p where p.id = p_id and public.can_access_network(p.network_id)) then
+    raise exception 'Profissional não encontrado.' using errcode = 'P0002';
+  end if;
+end $$;
+
+create function public.submit_public_registration(p_rede text, p_professional jsonb, p_link jsonb)
+returns jsonb language plpgsql security definer set search_path = '' as $$
+declare
+  v_enabled boolean;
+  v_net public.networks;
+  v_id uuid;
+  v_cpf text;
+  v_link jsonb;
+begin
+  select coalesce((s.value #>> '{}')::boolean, false) into v_enabled
+    from public.system_settings s where s.key = 'public_form_enabled';
+  select n.* into v_net from public.networks n where n.sigla = lower(trim(coalesce(p_rede, ''))) and n.active;
+  if v_net.id is null then
+    raise exception 'Rede de ensino não encontrada.' using errcode = 'P0002', hint = 'NETWORK_NOT_FOUND';
+  end if;
+  if not coalesce(v_enabled, false) or not v_net.form_enabled then
+    raise exception 'O formulário de cadastro está temporariamente indisponível.' using errcode = 'P0001', hint = 'FORM_DISABLED';
+  end if;
+  if p_professional is null or jsonb_typeof(p_professional) <> 'object'
+     or p_link is null or jsonb_typeof(p_link) not in ('object', 'array') then
+    raise exception 'Requisição inválida.' using errcode = '22023';
+  end if;
+  if length(p_professional::text) + length(p_link::text) > 60000 then
+    raise exception 'Requisição muito grande.' using errcode = '22023';
+  end if;
+
+  v_cpf := private.digits(p_professional ->> 'profissional_cpf');
+  if exists (select 1 from public.professionals p where p.profissional_cpf = v_cpf and p.network_id = v_net.id) then
+    perform private.validation_error('PROFISSIONAL_CPF',
+      'Este CPF já possui cadastro. Para atualizar seus dados, procure a secretaria de educação.', '23505');
+  end if;
+
+  v_id := private.insert_professional(p_professional, 'publico', v_net.id);
+  for v_link in select * from private.link_list(p_link) loop
+    perform private.upsert_link(v_id, v_link);
+  end loop;
+
+  return jsonb_build_object(
+    'protocolo', upper(substr(replace(v_id::text, '-', ''), 1, 10)),
+    'registrado_em', now(),
+    'rede', v_net.nome);
+exception
+  when unique_violation then
+    if sqlerrm like '%profissional_cpf%' or sqlerrm like '%professionals_network_cpf_key%' then
+      perform private.validation_error('PROFISSIONAL_CPF',
+        'Este CPF já possui cadastro. Para atualizar seus dados, procure a secretaria de educação.', '23505');
+    end if;
+    raise;
+end $$;
+
+-- Resumo por rede (painel do superadmin)
+create or replace function public.network_summary()
+returns jsonb language plpgsql stable security definer set search_path = '' as $$
+begin
+  perform private.require_superadmin();
+  return (
+    select coalesce(jsonb_agg(jsonb_build_object(
+      'id', n.id, 'sigla', n.sigla, 'nome', n.nome, 'uf_code', n.uf_code, 'uf_nome', u.nome,
+      'active', n.active, 'form_enabled', n.form_enabled, 'created_at', n.created_at,
+      'profissionais', (select count(*) from public.professionals p where p.network_id = n.id),
+      'vinculos', (select count(*) from public.professional_links l where l.network_id = n.id),
+      'ativos', (select count(distinct l.professional_id) from public.professional_links l
+                  where l.network_id = n.id and l.situacao_vinculo_profissional_rede = 1),
+      'usuarios', (select count(*) from public.admin_users au where au.network_id = n.id and au.active),
+      'ultimo_cadastro', (select max(p.created_at) from public.professionals p where p.network_id = n.id)
+    ) order by n.sigla), '[]'::jsonb)
+    from public.networks n join public.ibge_ufs u on u.code = n.uf_code);
+end $$;
+
 -- -----------------------------------------------------------------------------
 -- Privilégios de execução
 -- -----------------------------------------------------------------------------
 revoke execute on all functions in schema public from public, anon;
-grant execute on function public.current_staff_role(), public.is_staff(), public.is_admin() to anon, authenticated;
+grant execute on function public.current_staff_role(), public.is_staff(), public.is_admin(),
+  public.is_superadmin(), public.current_network_id(), public.can_access_network(uuid) to anon, authenticated;
 grant execute on function public.is_valid_cpf(text), public.mask_cpf(text) to anon, authenticated;
-grant execute on function public.submit_public_registration(jsonb, jsonb) to anon, authenticated;
+grant execute on function public.submit_public_registration(text, jsonb, jsonb) to anon, authenticated;
 grant execute on function
   public.save_professional(uuid, jsonb, jsonb),
   public.save_link(uuid, jsonb, uuid),
@@ -682,5 +779,6 @@ grant execute on function
   public.export_professionals(jsonb, text),
   public.import_professionals(uuid, text, text, jsonb, int, boolean),
   public.existing_cpfs(text[]),
-  public.log_event(text, text)
+  public.log_event(text, text),
+  public.network_summary()
 to authenticated;

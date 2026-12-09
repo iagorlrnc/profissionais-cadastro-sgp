@@ -1,118 +1,13 @@
--- =============================================================================
--- Funções auxiliares, validação no backend e auditoria
--- =============================================================================
+-- Formação acadêmica e quilombola. Quando o tipo (CO_TIPO_FORMACAO_ACADEMICA) é 0 - Não informada, os demais campos
+-- da formação podem ficar vazios. Com qualquer outro tipo, a área de conhecimento é obrigatória
+-- (os demais campos da formação continuam opcionais, como no modelo oficial).
+-- Campos em branco gravados como 0 (Não informado), código existente no domínio oficial de cada um:
+-- sexo, raça/cor, quilombola, nível de escolaridade, deficiência, tipo de formação acadêmica e
+-- tipo de vínculo empregatício.
+-- Reexecutável.
 
-create schema if not exists private;
-revoke all on schema private from public;
+alter table public.professionals alter column co_area_conhecimento_formacao_academica drop not null;
 
--- -----------------------------------------------------------------------------
--- Perfis de acesso
--- -----------------------------------------------------------------------------
-create or replace function public.current_staff_role()
-returns text language sql stable security definer set search_path = '' as $$
-  select au.role from public.admin_users au where au.user_id = auth.uid() and au.active
-$$;
-
-create or replace function public.is_staff()
-returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.admin_users au where au.user_id = auth.uid() and au.active)
-$$;
-
-create or replace function public.is_admin()
-returns boolean language sql stable security definer set search_path = '' as $$
-  select exists (select 1 from public.admin_users au where au.user_id = auth.uid() and au.active and au.role = 'admin')
-$$;
-
--- -----------------------------------------------------------------------------
--- Utilitários de validação
--- -----------------------------------------------------------------------------
-create or replace function public.is_valid_cpf(p text)
-returns boolean language plpgsql immutable set search_path = '' as $$
-declare
-  d int[];
-  s int;
-  r int;
-  i int;
-begin
-  if p is null or p !~ '^[0-9]{11}$' then return false; end if;
-  if p = repeat(substr(p, 1, 1), 11) then return false; end if;
-  for i in 1..11 loop d[i] := substr(p, i, 1)::int; end loop;
-  s := 0;
-  for i in 1..9 loop s := s + d[i] * (11 - i); end loop;
-  r := (s * 10) % 11; if r = 10 then r := 0; end if;
-  if r <> d[10] then return false; end if;
-  s := 0;
-  for i in 1..10 loop s := s + d[i] * (12 - i); end loop;
-  r := (s * 10) % 11; if r = 10 then r := 0; end if;
-  return r = d[11];
-end $$;
-
-create or replace function public.mask_cpf(p text)
-returns text language sql immutable set search_path = '' as $$
-  select case when p ~ '^[0-9]{11}$'
-    then '***.' || substr(p, 4, 3) || '.' || substr(p, 7, 3) || '-**'
-    else null end
-$$;
-
-create or replace function private.clean_text(p text)
-returns text language sql immutable set search_path = '' as $$
-  select nullif(regexp_replace(trim(p), '\s+', ' ', 'g'), '')
-$$;
-
-create or replace function private.digits(p text)
-returns text language sql immutable set search_path = '' as $$
-  select nullif(regexp_replace(coalesce(p, ''), '[^0-9]', '', 'g'), '')
-$$;
-
-create or replace function private.lookup_ok(p_domain text, p_code int, p_only_active boolean)
-returns boolean language sql stable set search_path = '' as $$
-  select exists (
-    select 1 from public.lookup_tables lt
-    where lt.domain = p_domain and lt.code = p_code and (lt.active or not p_only_active)
-  )
-$$;
-
--- Acumula erro de domínio para um campo codificado
-create or replace function private.check_code(
-  e jsonb, p_field text, p_domain text, p_value int, p_required boolean, p_changed boolean)
-returns jsonb language plpgsql stable set search_path = '' as $$
-begin
-  if p_value is null then
-    if p_required then
-      return e || jsonb_build_object(p_field, 'Campo obrigatório.');
-    end if;
-    return e;
-  end if;
-  -- Valores já gravados continuam válidos mesmo que o código seja desativado depois
-  if not private.lookup_ok(p_domain, p_value, p_changed) then
-    return e || jsonb_build_object(p_field, format('Código %s não pertence ao domínio oficial.', p_value));
-  end if;
-  return e;
-end $$;
-
-create or replace function private.raise_validation(e jsonb)
-returns void language plpgsql set search_path = '' as $$
-declare
-  msg text;
-begin
-  if e is null or e = '{}'::jsonb then return; end if;
-  select string_agg(key || ': ' || value, E'\n' order by key) into msg from jsonb_each_text(e);
-  raise exception using
-    errcode = '22023',
-    message = 'Dados inválidos.' || E'\n' || msg,
-    detail  = e::text,
-    hint    = 'VALIDATION';
-end $$;
-
--- Padrão de texto alfabético (inclui acentuação latina)
-create or replace function private.is_alpha_text(p text)
-returns boolean language sql immutable set search_path = '' as $$
-  select p ~ '^[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'' .-]*$'
-$$;
-
--- -----------------------------------------------------------------------------
--- Validação/normalização de profissionais
--- -----------------------------------------------------------------------------
 create or replace function private.validate_professional()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare
@@ -156,6 +51,16 @@ begin
     e := e || '{"PROFISSIONAL_DT_NASCIMENTO":"Campo obrigatório."}';
   elsif new.profissional_dt_nascimento < date '1900-01-01' or new.profissional_dt_nascimento > current_date then
     e := e || '{"PROFISSIONAL_DT_NASCIMENTO":"Data de nascimento inválida."}';
+  end if;
+
+  -- Em branco equivale a 0 (Não informado)
+  new.profissional_sexo := coalesce(new.profissional_sexo, 0);
+  new.profissional_raca_cor := coalesce(new.profissional_raca_cor, 0);
+  new.profissional_quilombola := coalesce(new.profissional_quilombola, 0);
+  new.co_nivel_escolaridade := coalesce(new.co_nivel_escolaridade, 0);
+  new.co_tipo_formacao_academica := coalesce(new.co_tipo_formacao_academica, 0);
+  if new.profissional_deficiencia is null or cardinality(new.profissional_deficiencia) = 0 then
+    new.profissional_deficiencia := array[0];
   end if;
 
   e := private.check_code(e, 'PROFISSIONAL_SEXO', 'sexo', new.profissional_sexo, true,
@@ -245,8 +150,13 @@ begin
   -- Formação acadêmica
   e := private.check_code(e, 'CO_TIPO_FORMACAO_ACADEMICA', 'tipo_formacao_academica', new.co_tipo_formacao_academica, true,
          ins or new.co_tipo_formacao_academica is distinct from old.co_tipo_formacao_academica);
+  -- Área de conhecimento: obrigatória só quando o tipo de formação é diferente de 0 (Não informada)
+  if new.co_area_conhecimento_formacao_academica is null
+     and new.co_tipo_formacao_academica is not null and new.co_tipo_formacao_academica <> 0 then
+    e := e || '{"CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA":"Campo obrigatório quando o tipo de formação acadêmica é diferente de 0 (Não informada)."}';
+  end if;
   e := private.check_code(e, 'CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA', 'area_conhecimento',
-         new.co_area_conhecimento_formacao_academica, true,
+         new.co_area_conhecimento_formacao_academica, false,
          ins or new.co_area_conhecimento_formacao_academica is distinct from old.co_area_conhecimento_formacao_academica);
   if new.no_instituicao_ensino_formacao_academica is not null
      and (length(new.no_instituicao_ensino_formacao_academica) > 255
@@ -290,13 +200,6 @@ begin
   return new;
 end $$;
 
-create trigger professionals_validate
-  before insert or update on public.professionals
-  for each row execute function private.validate_professional();
-
--- -----------------------------------------------------------------------------
--- Validação de vínculos (e vínculo automático com a instituição pelo INEP)
--- -----------------------------------------------------------------------------
 create or replace function private.validate_link()
 returns trigger language plpgsql security definer set search_path = '' as $$
 declare
@@ -313,9 +216,11 @@ begin
   if new.co_entidade is null then
     e := e || '{"CO_ENTIDADE":"Campo obrigatório."}';
   elsif new.co_entidade !~ '^[0-9]{8}$' then
-    e := e || '{"CO_ENTIDADE":"O código INEP deve conter 8 dígitos (use 99999999 para a rede)."}';
+    e := e || '{"CO_ENTIDADE":"O código INEP deve conter 8 dígitos."}';
   end if;
 
+  -- Tipo de vínculo empregatício em branco equivale a 0 (Não informado)
+  new.co_tipo_vinculo := coalesce(new.co_tipo_vinculo, 0);
   e := private.check_code(e, 'CO_TIPO_VINCULO', 'tipo_vinculo', new.co_tipo_vinculo, true,
          ins or new.co_tipo_vinculo is distinct from old.co_tipo_vinculo);
   e := private.check_code(e, 'SITUACAO_VINCULO_PROFISSIONAL_REDE', 'situacao_vinculo', new.situacao_vinculo_profissional_rede, true,
@@ -352,11 +257,11 @@ begin
 
   perform private.raise_validation(e);
 
-  -- Instituição de lotação: localiza pelo INEP ou registra o código para posterior identificação
-  select i.id into v_inst from public.institutions i where i.co_entidade = new.co_entidade;
+  select i.id into v_inst from public.institutions i
+   where i.co_entidade = new.co_entidade and i.network_id = new.network_id;
   if v_inst is null then
-    insert into public.institutions (co_entidade, tipo)
-    values (new.co_entidade, case when new.co_entidade = '99999999' then 'rede' else 'escola' end)
+    insert into public.institutions (co_entidade, network_id)
+    values (new.co_entidade, new.network_id)
     returning id into v_inst;
   end if;
   new.institution_id := v_inst;
@@ -373,179 +278,3 @@ begin
   new.updated_by := auth.uid();
   return new;
 end $$;
-
-create trigger professional_links_validate
-  before insert or update on public.professional_links
-  for each row execute function private.validate_link();
-
--- -----------------------------------------------------------------------------
--- Instituições, domínios e configurações: normalização simples
--- -----------------------------------------------------------------------------
-create or replace function private.touch_updated_at()
-returns trigger language plpgsql set search_path = '' as $$
-begin
-  new.updated_at := now();
-  return new;
-end $$;
-
-create trigger institutions_touch before update on public.institutions
-  for each row execute function private.touch_updated_at();
-create trigger lookup_tables_touch before update on public.lookup_tables
-  for each row execute function private.touch_updated_at();
-create trigger admin_users_touch before update on public.admin_users
-  for each row execute function private.touch_updated_at();
-
-create or replace function private.settings_touch()
-returns trigger language plpgsql set search_path = '' as $$
-begin
-  new.updated_at := now();
-  new.updated_by := auth.uid();
-  return new;
-end $$;
-create trigger system_settings_touch before insert or update on public.system_settings
-  for each row execute function private.settings_touch();
-
--- -----------------------------------------------------------------------------
--- Proteções dos perfis administrativos
--- -----------------------------------------------------------------------------
-create or replace function private.protect_admin_users()
-returns trigger language plpgsql security definer set search_path = '' as $$
-declare
-  remaining int;
-begin
-  if tg_op = 'UPDATE' then
-    if new.user_id <> old.user_id then
-      raise exception 'Não é permitido alterar o usuário vinculado ao perfil.' using errcode = '42501';
-    end if;
-    if auth.uid() is not null and old.user_id = auth.uid()
-       and (new.role <> old.role or new.active <> old.active) then
-      raise exception 'Você não pode alterar o próprio perfil de acesso ou desativar a própria conta.' using errcode = '42501';
-    end if;
-  end if;
-
-  if old.role = 'admin' and old.active
-     and (tg_op = 'DELETE' or new.role <> 'admin' or not new.active) then
-    select count(*) into remaining from public.admin_users
-      where role = 'admin' and active and user_id <> old.user_id;
-    if remaining = 0 then
-      raise exception 'O sistema precisa manter ao menos um administrador ativo.' using errcode = '42501';
-    end if;
-  end if;
-
-  if tg_op = 'DELETE' then return old; end if;
-  return new;
-end $$;
-
-create trigger admin_users_protect before update or delete on public.admin_users
-  for each row execute function private.protect_admin_users();
-
--- -----------------------------------------------------------------------------
--- Auditoria
--- -----------------------------------------------------------------------------
-create or replace function private.actor_email()
-returns text language sql stable security definer set search_path = '' as $$
-  select au.email from public.admin_users au where au.user_id = auth.uid()
-$$;
-
-create or replace function private.audit_row()
-returns trigger language plpgsql security definer set search_path = '' as $$
-declare
-  v_old jsonb;
-  v_new jsonb;
-  d_old jsonb := '{}'::jsonb;
-  d_new jsonb := '{}'::jsonb;
-  k text;
-  v_row jsonb;
-  v_action text;
-  v_prof uuid;
-  v_summary text;
-  v_name text;
-  ignored text[] := array['created_at','updated_at','created_by','updated_by','synced_at'];
-begin
-  if tg_op in ('UPDATE', 'DELETE') then v_old := to_jsonb(old) - ignored; end if;
-  if tg_op in ('INSERT', 'UPDATE') then v_new := to_jsonb(new) - ignored; end if;
-  v_row := coalesce(v_new, v_old);
-
-  if tg_op = 'UPDATE' then
-    for k in select jsonb_object_keys(v_new) loop
-      if (v_new -> k) is distinct from (v_old -> k) then
-        d_old := d_old || jsonb_build_object(k, v_old -> k);
-        d_new := d_new || jsonb_build_object(k, v_new -> k);
-      end if;
-    end loop;
-    if d_new = '{}'::jsonb then return null; end if;
-    v_old := d_old || jsonb_build_object('id', v_row -> 'id');
-    v_new := d_new;
-  end if;
-
-  -- Minimização: CPF nunca é gravado em claro no histórico
-  if v_old ? 'profissional_cpf' then
-    v_old := jsonb_set(v_old, '{profissional_cpf}', to_jsonb(public.mask_cpf(v_old ->> 'profissional_cpf')));
-  end if;
-  if v_new ? 'profissional_cpf' then
-    v_new := jsonb_set(v_new, '{profissional_cpf}', to_jsonb(public.mask_cpf(v_new ->> 'profissional_cpf')));
-  end if;
-
-  v_action := case tg_op when 'INSERT' then 'create' when 'UPDATE' then 'update' else 'delete' end;
-
-  case tg_table_name
-    when 'professionals' then
-      v_prof := (v_row ->> 'id')::uuid;
-      v_name := coalesce(v_new ->> 'profissional_nome', v_old ->> 'profissional_nome',
-                         (select p.profissional_nome from public.professionals p where p.id = v_prof));
-      v_summary := case tg_op
-        when 'INSERT' then 'Cadastro de profissional' || case when auth.uid() is null then ' (formulário público)' else '' end
-        when 'UPDATE' then 'Alteração de dados do profissional'
-        else 'Exclusão de profissional' end || coalesce(': ' || v_name, '');
-    when 'professional_links' then
-      v_prof := (v_row ->> 'professional_id')::uuid;
-      v_summary := case tg_op when 'INSERT' then 'Inclusão de vínculo' when 'UPDATE' then 'Alteração de vínculo' else 'Exclusão de vínculo' end
-        || ' (INEP ' || coalesce(v_row ->> 'co_entidade', '-') || ')';
-    when 'admin_users' then
-      v_action := 'permission';
-      v_summary := case tg_op when 'INSERT' then 'Usuário administrativo criado' when 'UPDATE' then 'Perfil/permissão alterado' else 'Usuário administrativo removido' end
-        || ': ' || coalesce(v_row ->> 'email', '');
-    when 'system_settings' then
-      v_action := 'settings';
-      v_summary := 'Configuração alterada: ' || coalesce(v_row ->> 'key', '');
-    when 'lookup_tables' then
-      v_action := 'settings';
-      v_summary := 'Tabela auxiliar (' || coalesce(v_row ->> 'domain', '') || ') código ' || coalesce(v_row ->> 'code', '')
-        || case tg_op when 'INSERT' then ' incluído' when 'UPDATE' then ' alterado' else ' excluído' end;
-    when 'institutions' then
-      v_summary := case tg_op when 'INSERT' then 'Instituição registrada' when 'UPDATE' then 'Instituição alterada' else 'Instituição excluída' end
-        || ' (INEP ' || coalesce(v_row ->> 'co_entidade', '-') || ')';
-    else
-      v_summary := tg_table_name;
-  end case;
-
-  insert into public.audit_logs (user_id, user_email, action, entity, entity_id, professional_id, summary, old_data, new_data)
-  values (auth.uid(), private.actor_email(), v_action, tg_table_name, v_row ->> coalesce(nullif(tg_argv[0], ''), 'id'),
-          v_prof, v_summary, v_old, v_new);
-  return null;
-end $$;
-
-create trigger professionals_audit after insert or update or delete on public.professionals
-  for each row execute function private.audit_row();
-create trigger professional_links_audit after insert or update or delete on public.professional_links
-  for each row execute function private.audit_row();
-create trigger institutions_audit after insert or update or delete on public.institutions
-  for each row execute function private.audit_row();
-create trigger admin_users_audit after insert or update or delete on public.admin_users
-  for each row execute function private.audit_row('user_id');
-create trigger system_settings_audit after insert or update or delete on public.system_settings
-  for each row execute function private.audit_row('key');
-create trigger lookup_tables_audit after insert or update or delete on public.lookup_tables
-  for each row execute function private.audit_row();
-
--- Histórico imutável: nenhuma alteração ou exclusão é aceita
-create or replace function private.block_audit_change()
-returns trigger language plpgsql set search_path = '' as $$
-begin
-  raise exception 'O histórico de alterações não pode ser modificado.' using errcode = '42501';
-end $$;
-
-create trigger audit_logs_immutable before update or delete on public.audit_logs
-  for each row execute function private.block_audit_change();
-create trigger audit_logs_no_truncate before truncate on public.audit_logs
-  for each statement execute function private.block_audit_change();

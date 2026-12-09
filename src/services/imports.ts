@@ -51,8 +51,37 @@ export async function runImport(fileName: string, mode: 'skip' | 'update', group
   return acc;
 }
 
-export async function fetchImportHistory(): Promise<ImportHistory[]> {
-  const { data, error } = await supabase.from('import_history').select('*').order('created_at', { ascending: false }).limit(20);
+export async function fetchImportHistory(kind: ImportHistory['kind'] = 'profissionais'): Promise<ImportHistory[]> {
+  const { data, error } = await supabase.from('import_history').select('*').eq('kind', kind).order('created_at', { ascending: false }).limit(20);
   if (error) throw error;
   return (data ?? []) as ImportHistory[];
+}
+
+const IMPORT_BUCKET = 'importacoes';
+const XLSX_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+
+/**
+ * Guarda no histórico a planilha enviada e a planilha de inconsistências (bucket privado da rede).
+ * Só quem fez a importação envia; os arquivos não podem ser substituídos nem apagados pelo app.
+ */
+export async function saveImportFiles(importId: string, file: File, inconsistencies: { blob: Blob; total: number } | null): Promise<void> {
+  const { data: hist, error: histError } = await supabase.from('import_history').select('network_id').eq('id', importId).single();
+  if (histError) throw histError;
+  const dir = `${hist.network_id}/${importId}`;
+  const storage = supabase.storage.from(IMPORT_BUCKET);
+  const sent = await storage.upload(`${dir}/planilha.xlsx`, file, { contentType: XLSX_TYPE, upsert: false });
+  if (sent.error) throw sent.error;
+  if (inconsistencies) {
+    const inc = await storage.upload(`${dir}/inconsistencias.xlsx`, inconsistencies.blob, { contentType: XLSX_TYPE, upsert: false });
+    if (inc.error) throw inc.error;
+  }
+  const { error } = await supabase.rpc('register_import_files', { p_import_id: importId, p_inconsistencias_total: inconsistencies?.total ?? 0 });
+  if (error) throw error;
+}
+
+/** Baixa um arquivo guardado no histórico de importações */
+export async function downloadImportFile(path: string): Promise<Blob> {
+  const { data, error } = await supabase.storage.from(IMPORT_BUCKET).download(path);
+  if (error) throw error;
+  return data;
 }

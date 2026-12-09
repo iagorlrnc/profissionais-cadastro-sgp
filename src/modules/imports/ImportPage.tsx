@@ -1,69 +1,119 @@
 import { useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, CheckCircle2, FileSpreadsheet, FileUp, Info, RotateCcw, Upload, XCircle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, Building2, CheckCircle2, FileSpreadsheet, FileUp, Info, RotateCcw, Upload, Users, XCircle } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card, CardHeader } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
 import { Tabs } from '@/components/ui/Tabs';
-import { Spinner } from '@/components/ui/Spinner';
-import { EmptyState, ErrorState } from '@/components/ui/States';
+import { EmptyState } from '@/components/ui/States';
 import { useLookups } from '@/hooks/useLookups';
-import { fetchExistingCpfs, fetchImportHistory, runImport, type ImportSummary } from '@/services/imports';
-import { buildTemplate, downloadBlob, groupRows, parseWorkbook, type ImportGroup, type ParseResult } from '@/utils/spreadsheet';
+import { fetchExistingCpfs, runImport, type ImportSummary } from '@/services/imports';
+import { buildTemplate, downloadBlob, groupRows, yieldToBrowser, type ImportGroup, type ParseResult } from '@/utils/spreadsheet';
+import { analyzeProfessionalsSheet } from '@/utils/analyzeSpreadsheet';
 import { hideCpf } from '@/utils/masks';
-import { formatDateTime, formatNumber } from '@/utils/format';
+import { formatNumber } from '@/utils/format';
 import { errorMessage } from '@/utils/errors';
-import { cn } from '@/utils/cn';
+import { DropZone, ImportHistoryCard, InconsistencyDownload, archiveImportFiles, Mini, SectionIntro, ServerErrorList, checkImportFile, isAbort, useAnalysis, usePagedRows } from './importParts';
+import { serverInconsistencies, type Inconsistency } from '@/utils/inconsistencias';
+import { FIELDS } from '@/schemas/fields';
+import InstitutionImport from './InstitutionImport';
 
-const MAX_SIZE = 10 * 1024 * 1024;
+type Part = 'profissionais' | 'instituicoes';
 
 interface Analysis {
   file: File;
   parsed: ParseResult;
   groups: ImportGroup[];
+  /** Grupo (CPF) de cada linha da planilha, para a prévia não percorrer todos os grupos a cada linha */
+  groupByRow: Map<number, ImportGroup>;
 }
 
 export default function ImportPage() {
+  const [part, setPart] = useState<Part>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tipo') === 'instituicoes' ? 'instituicoes' : 'profissionais');
+  const choose = (id: string) => {
+    const next = id as Part;
+    setPart(next);
+    const url = new URL(window.location.href);
+    if (next === 'instituicoes') url.searchParams.set('tipo', 'instituicoes'); else url.searchParams.delete('tipo');
+    window.history.replaceState(window.history.state, '', url);
+  };
+  return (
+    <div>
+      <PageHeader
+        title="Importação de planilhas"
+        description="Importe planilhas XLSX de profissionais ou de instituições de ensino. Todos os registros são validados antes da gravação."
+      />
+      <div className="mb-5">
+        <Tabs
+          value={part}
+          onChange={choose}
+          items={[
+            { id: 'profissionais', label: 'Profissionais', icon: <Users className="h-4 w-4" /> },
+            { id: 'instituicoes', label: 'Instituições de ensino', icon: <Building2 className="h-4 w-4" /> },
+          ]}
+        />
+      </div>
+      {part === 'profissionais' ? <ProfessionalImport key="profissionais" /> : <InstitutionImport key="instituicoes" />}
+    </div>
+  );
+}
+
+function ProfessionalImport() {
   const queryClient = useQueryClient();
   const lookups = useLookups();
   const inputRef = useRef<HTMLInputElement>(null);
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
-  const [analyzing, setAnalyzing] = useState(false);
+  const analysisRun = useAnalysis();
   const [parseError, setParseError] = useState<string | null>(null);
   const [mode, setMode] = useState<'skip' | 'update'>('skip');
   const [tab, setTab] = useState('erros');
   const [running, setRunning] = useState<{ done: number; total: number } | null>(null);
   const [result, setResult] = useState<ImportSummary | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const history = useQuery({ queryKey: ['imports', 'history'], queryFn: fetchImportHistory });
 
   const resetAll = () => {
     setAnalysis(null);
     setParseError(null);
     setResult(null);
+    errorPages.reset();
+    previewPages.reset();
     if (inputRef.current) inputRef.current.value = '';
   };
 
   const handleFile = async (file: File | undefined) => {
     if (!file) return;
     resetAll();
-    if (!/\.xlsx$/i.test(file.name)) return setParseError('Envie um arquivo no formato .xlsx (modelo oficial).');
-    if (file.size > MAX_SIZE) return setParseError('O arquivo excede o limite de 10 MB.');
+    const invalid = checkImportFile(file);
+    if (invalid) return setParseError(invalid);
     if (!lookups.data) return setParseError('As tabelas de domínio ainda não foram carregadas. Tente novamente.');
-    setAnalyzing(true);
+    const signal = analysisRun.start();
     try {
-      const parsed = await parseWorkbook(file, lookups.data);
-      const cpfs = [...new Set(parsed.rows.map((r) => r.cpf).filter((c) => c.length === 11))];
-      const existing = parsed.missingColumns.length ? new Set<string>() : await fetchExistingCpfs(cpfs);
+      // Leitura e validação em segundo plano (Web Worker): a tela continua respondendo
+      const parsed = await analyzeProfessionalsSheet(file, lookups.data, {
+        signal,
+        onProgress: (progress) => analysisRun.setStatus({ label: 'Validando as linhas da planilha…', progress }),
+      });
+      let existing = new Set<string>();
+      if (!parsed.missingColumns.length) {
+        analysisRun.setStatus({ label: 'Conferindo CPFs já cadastrados…' });
+        const cpfs = [...new Set(parsed.rows.map((r) => r.cpf).filter((c) => c.length === 11))];
+        existing = await fetchExistingCpfs(cpfs);
+      }
+      if (signal.aborted) return;
+      analysisRun.setStatus({ label: 'Agrupando vínculos por CPF…' });
+      await yieldToBrowser();
       const groups = groupRows(parsed.rows, existing);
-      setAnalysis({ file, parsed, groups });
+      const groupByRow = new Map<number, ImportGroup>();
+      for (const g of groups) for (const row of g.rows) groupByRow.set(row, g);
+      if (signal.aborted) return;
+      setAnalysis({ file, parsed, groups, groupByRow });
       setTab(parsed.rows.some((r) => r.errors.length) ? 'erros' : 'previa');
     } catch (e) {
-      setParseError(errorMessage(e));
+      if (!isAbort(e)) setParseError(errorMessage(e));
     } finally {
-      setAnalyzing(false);
+      if (!signal.aborted) analysisRun.done();
     }
   };
 
@@ -84,11 +134,37 @@ export default function ImportPage() {
     };
   }, [analysis]);
 
+  const errorPages = usePagedRows(stats?.errors ?? []);
+  const previewPages = usePagedRows(analysis?.parsed.rows ?? []);
+
+  /** Erros de cada linha e as linhas que ficam de fora por erro em outra linha do mesmo CPF */
+  const collectInconsistencies = (): Inconsistency[] => {
+    if (!analysis) return [];
+    const withErrors = new Set<number>();
+    const items: Inconsistency[] = [];
+    for (const r of analysis.parsed.rows) {
+      if (!r.errors.length) continue;
+      withErrors.add(r.row);
+      for (const e of r.errors) items.push({ row: r.row, column: `${e.letter} · ${e.column}`, problem: e.message });
+    }
+    for (const g of analysis.groups) {
+      if (g.valid) continue;
+      const bad = g.rows.filter((n) => withErrors.has(n));
+      for (const n of g.rows) {
+        if (!withErrors.has(n)) items.push({ row: n, column: '', problem: `Linha não importada: o mesmo CPF tem erro na(s) linha(s) ${bad.join(', ')}.` });
+      }
+    }
+    return items;
+  };
+
   const confirmImport = async () => {
     if (!analysis || !stats) return;
     setRunning({ done: 0, total: stats.validGroups.length });
     try {
       const r = await runImport(analysis.file.name, mode, stats.validGroups, stats.total, (done) => setRunning({ done, total: stats.validGroups.length }));
+      // Guarda no histórico a planilha enviada e as inconsistências (da análise e as recusadas na gravação)
+      const columnLabel = (key: string) => { const d = FIELDS.find((x) => x.key === key.toUpperCase() || x.column === key); return d ? `${d.letter} · ${d.key}` : key; };
+      await archiveImportFiles(r.import_id, analysis.file, [...collectInconsistencies(), ...serverInconsistencies(r.errors, columnLabel)]);
       setResult(r);
       setAnalysis(null);
       toast.success('Importação concluída.');
@@ -107,39 +183,23 @@ export default function ImportPage() {
 
   return (
     <div>
-      <PageHeader
-        title="Importação de planilhas"
-        description="Importe arquivos XLSX no modelo oficial de 39 colunas. Todos os registros são validados antes da gravação."
-        actions={<Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} onClick={downloadTemplate}>Baixar modelo oficial</Button>}
+      <SectionIntro
+        title="Profissionais da educação"
+        description="Planilha no modelo oficial de 39 colunas (cadastro e vínculos dos profissionais)."
+        action={<Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} onClick={downloadTemplate}>Baixar modelo oficial</Button>}
       />
 
       {result && <ResultCard result={result} onNew={resetAll} />}
 
       {!analysis && !result && (
-        <Card className="p-5">
-          <label
-            onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-            onDragLeave={() => setDragging(false)}
-            onDrop={(e) => { e.preventDefault(); setDragging(false); void handleFile(e.dataTransfer.files[0]); }}
-            className={cn('flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed px-6 py-12 text-center transition-colors', dragging ? 'border-brand-400 bg-brand-50' : 'border-slate-300 hover:border-brand-300 hover:bg-slate-50')}
-          >
-            {analyzing ? (
-              <Spinner label="Analisando planilha…" className="py-0" />
-            ) : (
-              <>
-                <Upload className="h-8 w-8 text-brand-600" />
-                <p className="mt-3 text-sm font-medium text-slate-800">Arraste o arquivo aqui ou clique para selecionar</p>
-                <p className="mt-1 text-xs text-slate-500">Somente .xlsx, até 10 MB. A linha de cabeçalho deve conter os identificadores técnicos (ex.: PROFISSIONAL_CPF).</p>
-              </>
-            )}
-            <input ref={inputRef} type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="sr-only" onChange={(e) => void handleFile(e.target.files?.[0])} disabled={analyzing} />
-          </label>
-          {parseError && (
-            <div className="mt-4 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm text-red-700" role="alert">
-              <XCircle className="mt-0.5 h-4 w-4 shrink-0" /> {parseError}
-            </div>
-          )}
-        </Card>
+        <DropZone
+          status={analysisRun.status}
+          error={parseError}
+          inputRef={inputRef}
+          onFile={(f) => void handleFile(f)}
+          onCancel={() => { analysisRun.cancel(); resetAll(); }}
+          hint="Somente .xlsx, até 10 MB. A linha de cabeçalho deve conter os identificadores técnicos (ex.: PROFISSIONAL_CPF)."
+        />
       )}
 
       {analysis && stats && (
@@ -185,7 +245,7 @@ export default function ImportPage() {
                           <tr><th className="px-4 py-2">Linha</th><th className="px-4 py-2">Coluna</th><th className="px-4 py-2">Problema</th></tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {stats.errors.map((e, i) => (
+                          {errorPages.rows.map((e, i) => (
                             <tr key={i}>
                               <td className="px-4 py-2 tabular-nums">{e.row}</td>
                               <td className="px-4 py-2"><span className="font-mono text-xs">{e.letter} · {e.column}</span></td>
@@ -196,13 +256,14 @@ export default function ImportPage() {
                       </table>
                     )
                   ) : (
+                    <>
                     <table className="min-w-full text-sm">
                       <thead className="sticky top-0 bg-slate-50 text-left text-xs text-slate-500">
                         <tr><th className="px-4 py-2">Linha</th><th className="px-4 py-2">CPF</th><th className="px-4 py-2">Nome</th><th className="px-4 py-2">INEP</th><th className="px-4 py-2">Função</th><th className="px-4 py-2">Situação</th></tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {analysis.parsed.rows.map((r) => {
-                          const g = analysis.groups.find((x) => x.rows.includes(r.row));
+                        {previewPages.rows.map((r) => {
+                          const g = analysis.groupByRow.get(r.row);
                           return (
                             <tr key={r.row} className={r.errors.length ? 'bg-red-50/40' : undefined}>
                               <td className="px-4 py-2 tabular-nums">{r.row}</td>
@@ -218,8 +279,10 @@ export default function ImportPage() {
                         })}
                       </tbody>
                     </table>
+                    </>
                   )}
                 </div>
+                {tab === 'erros' ? errorPages.footer : previewPages.footer}
               </Card>
 
               <Card className="p-5">
@@ -246,6 +309,9 @@ export default function ImportPage() {
                 )}
                 <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
                   <Button variant="secondary" onClick={resetAll} disabled={!!running}>Cancelar importação</Button>
+                  {(stats.invalidRows > 0 || stats.blockedRows > 0) && (
+                    <InconsistencyDownload fileName={analysis.file.name} collect={collectInconsistencies} disabled={!!running} />
+                  )}
                   <Button icon={<FileUp className="h-4 w-4" />} loading={!!running} disabled={stats.validGroups.length === 0} onClick={() => void confirmImport()}>
                     Confirmar importação de {formatNumber(stats.validGroups.length)} profissional(is)
                   </Button>
@@ -256,46 +322,8 @@ export default function ImportPage() {
         </>
       )}
 
-      <Card className="mt-6">
-        <CardHeader title="Importações anteriores" description="Registro das últimas 20 importações" />
-        {history.isLoading ? <Spinner /> : history.isError ? <ErrorState error={history.error} onRetry={() => history.refetch()} /> : !history.data?.length ? (
-          <EmptyState title="Nenhuma importação realizada" />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="min-w-full text-sm">
-              <thead className="bg-slate-50 text-left text-xs text-slate-500">
-                <tr><th className="px-4 py-2">Data</th><th className="px-4 py-2">Arquivo</th><th className="px-4 py-2">Usuário</th><th className="px-4 py-2">Novos</th><th className="px-4 py-2">Atualizados</th><th className="px-4 py-2">Vínculos</th><th className="px-4 py-2">Ignorados</th><th className="px-4 py-2">Falhas</th><th className="px-4 py-2">Status</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {history.data.map((h) => (
-                  <tr key={h.id}>
-                    <td className="px-4 py-2 whitespace-nowrap">{formatDateTime(h.created_at)}</td>
-                    <td className="max-w-56 truncate px-4 py-2" title={h.file_name}>{h.file_name}</td>
-                    <td className="px-4 py-2">{h.user_email ?? '—'}</td>
-                    <td className="px-4 py-2 tabular-nums">{h.inserted}</td>
-                    <td className="px-4 py-2 tabular-nums">{h.updated}</td>
-                    <td className="px-4 py-2 tabular-nums">{h.links_created}</td>
-                    <td className="px-4 py-2 tabular-nums">{h.skipped}</td>
-                    <td className="px-4 py-2 tabular-nums">{h.failed}</td>
-                    <td className="px-4 py-2"><Badge tone={h.status === 'concluida' ? 'success' : h.status === 'falhou' ? 'danger' : 'warning'}>{h.status === 'concluida' ? 'Concluída' : h.status === 'falhou' ? 'Falhou' : 'Parcial'}</Badge></td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Card>
+      <ImportHistoryCard kind="profissionais" />
     </div>
-  );
-}
-
-function Mini({ label, value, tone }: { label: string; value: number; tone?: 'success' | 'danger' | 'warning' }) {
-  const color = tone === 'success' ? 'text-emerald-700' : tone === 'danger' ? 'text-red-700' : tone === 'warning' ? 'text-amber-700' : 'text-slate-900';
-  return (
-    <Card className="px-4 py-3">
-      <p className="text-xs text-slate-500">{label}</p>
-      <p className={cn('mt-0.5 text-xl font-semibold tabular-nums', color)}>{formatNumber(value)}</p>
-    </Card>
   );
 }
 
@@ -309,13 +337,10 @@ function ResultCard({ result, onNew }: { result: ImportSummary; onNew: () => voi
           <p className="mt-1 text-sm text-slate-600">
             {formatNumber(result.inserted)} novo(s), {formatNumber(result.updated)} atualizado(s), {formatNumber(result.links_created)} vínculo(s) incluído(s), {formatNumber(result.skipped)} ignorado(s) e {formatNumber(result.failed)} rejeitado(s) pelo servidor.
           </p>
-          {result.errors.length > 0 && (
-            <ul className="mt-3 max-h-48 space-y-1 overflow-auto rounded-md border border-red-100 bg-red-50/50 p-3 text-sm text-red-700">
-              {result.errors.map((e, i) => (
-                <li key={i}>Linha(s) {e.rows.join(', ')} ({e.cpf ?? 'CPF —'}): {e.fields ? Object.entries(e.fields).map(([k, m]) => `${k}: ${m}`).join(' · ') : e.message}</li>
-              ))}
-            </ul>
-          )}
+          <ServerErrorList
+            errors={result.errors}
+            render={(e) => <>Linha(s) {e.rows.join(', ')} ({e.cpf ?? 'CPF —'}): {e.fields ? Object.entries(e.fields).map(([k, m]) => `${k}: ${m}`).join(' · ') : e.message}</>}
+          />
           <Button variant="secondary" className="mt-4" icon={<Upload className="h-4 w-4" />} onClick={onNew}>Importar outro arquivo</Button>
         </div>
       </div>

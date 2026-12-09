@@ -34,8 +34,8 @@ export function useLookups() {
   return { ...query, options, label };
 }
 
-export function useUfs() {
-  return useQuery({ queryKey: ['ibge', 'ufs'], queryFn: fetchUfs, staleTime: Infinity });
+export function useUfs(enabled = true) {
+  return useQuery({ queryKey: ['ibge', 'ufs'], queryFn: fetchUfs, enabled, staleTime: Infinity });
 }
 
 export function useMunicipios(uf: number | null) {

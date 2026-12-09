@@ -24,7 +24,7 @@ export default function StatisticsPage() {
     <div>
       <PageHeader title="Estatísticas" description="Perfil dos profissionais e dos vínculos com a rede, com base nos domínios oficiais." />
       <Card className="mb-6 p-4">
-        <FiltersBar value={filters} onChange={setFilters} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'situacao', 'tipo_vinculo'] : ['period', 'municipio', 'entidade', 'situacao', 'tipo_vinculo']} />
+        <FiltersBar value={filters} onChange={setFilters} columns={7} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'dependencia', 'situacao', 'tipo_vinculo'] : ['period', 'municipio', 'dependencia', 'entidade', 'situacao', 'tipo_vinculo']} />
       </Card>
       {q.isError ? <Card><ErrorState error={q.error} onRetry={() => q.refetch()} /></Card> : (
         <div className="grid gap-6 lg:grid-cols-2">

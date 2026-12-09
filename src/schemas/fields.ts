@@ -30,6 +30,8 @@ export interface FieldDef {
   /** Descrição oficial (linha 3) sem o asterisco */
   description: string;
   required: boolean;
+  /** Obrigatório apenas quando outro campo está preenchido com valor fora de `except` */
+  requiredWhen?: { column: string; except: string[]; message: string };
   kind: FieldKind;
   domain?: DomainKey;
   /** Orientação de preenchimento (comentário da planilha) */
@@ -80,13 +82,13 @@ export const FIELDS: FieldDef[] = [
   f({ letter: 'W', key: 'PROFISSIONAL_DEFICIENCIA', group: 'caracteristicas', label: 'Deficiência, TEA ou altas habilidades/superdotação', description: 'Profissional da Educação com Deficiência, TEA ou Altas Habilidades/Superdotação', required: true, kind: 'multicode', domain: 'deficiencia', hint: 'Mais de um código: separador ";"' }),
 
   f({ letter: 'X', key: 'CO_TIPO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Tipo de formação acadêmica', description: 'Tipo de Formação Acadêmica', required: true, kind: 'code', domain: 'tipo_formacao_academica' }),
-  f({ letter: 'Y', key: 'CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Área de conhecimento', description: 'Área de Conhecimento da Formação Acadêmica', required: true, kind: 'code', domain: 'area_conhecimento' }),
+  f({ letter: 'Y', key: 'CO_AREA_CONHECIMENTO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Área de conhecimento', description: 'Área de Conhecimento da Formação Acadêmica', required: false, requiredWhen: { column: 'co_tipo_formacao_academica', except: ['0'], message: 'Campo obrigatório quando o tipo de formação acadêmica é diferente de 0 (Não informada).' }, kind: 'code', domain: 'area_conhecimento', hint: 'Obrigatória quando o tipo de formação não for 0 (Não informada)' }),
   f({ letter: 'Z', key: 'NO_INSTITUICAO_ENSINO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Instituição de ensino superior', description: 'Nome da Instituição de Ensino Superior da Formação do Profissional da Educação', required: false, kind: 'alpha', maxLength: 255, hint: 'Sequência de caracteres alfabéticos' }),
   f({ letter: 'AA', key: 'NATUREZA_INSTITUICAO_SUPERIOR_PROFISSIONAL', group: 'formacao', label: 'Natureza administrativa da instituição', description: 'Natureza Administrativa da Instituição de Ensino Superior da Formação do Profissional da Educação', required: false, kind: 'code', domain: 'natureza_instituicao_superior' }),
   f({ letter: 'AB', key: 'ANO_INICIO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Ano de início', description: 'Ano de Início do Ensino Superior do Profissional da Educação', required: false, kind: 'year', hint: 'Ano no formato AAAA' }),
   f({ letter: 'AC', key: 'ANO_CONCLUSAO_FORMACAO_ACADEMICA', group: 'formacao', label: 'Ano de conclusão', description: 'Ano de Conclusão do Ensino Superior do Profissional da Educação', required: false, kind: 'year', hint: 'Ano no formato AAAA' }),
 
-  f({ letter: 'AD', key: 'CO_ENTIDADE', group: 'vinculo', label: 'Código INEP da instituição ou rede', description: 'Código INEP da Instituição de Ensino ou Rede (99999999) que o Profissional da Educação está Lotado', required: true, kind: 'inep', hint: '8 dígitos. Para lotação na rede, use 99999999' }),
+  f({ letter: 'AD', key: 'CO_ENTIDADE', group: 'vinculo', label: 'Código INEP da instituição', description: 'Código INEP da Instituição de Ensino ou Rede (99999999) que o Profissional da Educação está Lotado', required: true, kind: 'inep', hint: '8 dígitos' }),
   f({ letter: 'AE', key: 'CO_TIPO_VINCULO', group: 'vinculo', label: 'Tipo de vínculo empregatício', description: 'Tipo de Vínculo Empregatício com a Rede de Ensino', required: true, kind: 'code', domain: 'tipo_vinculo' }),
   f({ letter: 'AF', key: 'SITUACAO_VINCULO_PROFISSIONAL_REDE', group: 'vinculo', label: 'Situação do vínculo', description: 'Situação do Vínculo do Profissional da Educação com a Rede de Ensino', required: true, kind: 'code', domain: 'situacao_vinculo' }),
   f({ letter: 'AG', key: 'DATA_INICIO_VINCULO_PROFISSIONAL_REDE', group: 'vinculo', label: 'Data de início do vínculo', description: 'Data de Início do Vínculo do Profissional da Educação com a Rede de Ensino', required: true, kind: 'date' }),
@@ -104,7 +106,7 @@ export const PROFESSIONAL_FIELDS = FIELDS.filter((d) => d.table === 'professiona
 export const LINK_FIELDS = FIELDS.filter((d) => d.table === 'link');
 
 /** Rótulo da planilha para cada célula de cabeçalho (linha 3), com asterisco dos obrigatórios */
-export const headerDescription = (d: FieldDef) => `${d.description}${d.required ? '*' : ''}`;
+export const headerDescription = (d: FieldDef) => `${d.description}${d.required || d.requiredWhen ? '*' : ''}`;
 
 if (FIELDS.length !== 39) {
   throw new Error('A estrutura oficial deve possuir 39 colunas.');

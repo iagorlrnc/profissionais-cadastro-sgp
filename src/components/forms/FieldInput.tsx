@@ -34,7 +34,10 @@ export function FieldInput({ def, className, disabled, multiInep = false }: { de
   const error = errorOf(formState.errors as Record<string, unknown>, def.column);
   const common = { id, 'aria-describedby': error ? `${id}-error` : undefined, invalid: !!error, disabled };
 
-  const fieldProps = { label: def.label, htmlFor: id, required: def.required, error, hint: def.hint, className };
+  // Obrigatoriedade condicional (ex.: área de conhecimento só quando o tipo de formação não é 0)
+  const depValue = useWatch({ name: def.requiredWhen?.column ?? def.column });
+  const required = def.required || (!!def.requiredWhen && String(depValue ?? '').trim() !== '' && !def.requiredWhen.except.includes(String(depValue).trim()));
+  const fieldProps = { label: def.label, htmlFor: id, required, error, hint: def.hint, className };
 
   switch (def.kind) {
     case 'code': {

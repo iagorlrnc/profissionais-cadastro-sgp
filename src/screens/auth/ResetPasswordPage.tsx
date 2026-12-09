@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -12,7 +12,16 @@ import { Button } from '@/components/ui/Button';
 import { Spinner } from '@/components/ui/Spinner';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/hooks/useAuth';
-import { errorMessage } from '@/utils/errors';
+import { MfaCodeForm } from '@/components/auth/MfaCodeForm';
+
+function passwordError(m: string) {
+  if (/same/i.test(m)) return 'A nova senha deve ser diferente da anterior.';
+  if (/weak|pwned|leaked|compromised|characters|password/i.test(m)) return 'A senha não atende à política de segurança. Use uma senha mais forte, que não tenha aparecido em vazamentos.';
+  if (/aal2|mfa|assurance/i.test(m)) return 'Confirme a verificação em duas etapas antes de trocar a senha.';
+  if (/rate limit|too many/i.test(m)) return 'Muitas tentativas. Aguarde alguns minutos e tente novamente.';
+  if (/session|jwt|expired/i.test(m)) return 'O link de redefinição expirou. Solicite um novo.';
+  return 'Não foi possível salvar a nova senha.';
+}
 
 const schema = z
   .object({
@@ -26,7 +35,23 @@ const schema = z
   .refine((v) => v.password === v.confirm, { path: ['confirm'], message: 'As senhas não conferem.' });
 
 export default function ResetPasswordPage() {
-  const { session, loading } = useAuth();
+  const { session, loading, refreshMfa } = useAuth();
+  // Quem já tem verificação em duas etapas confirma o código antes de trocar a senha
+  const [mfaFactor, setMfaFactor] = useState<string | null>(null);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    if (!session) { setChecking(false); return; }
+    let active = true;
+    (async () => {
+      const { data } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      if (data?.nextLevel === 'aal2' && data.currentLevel !== 'aal2') {
+        const { data: f } = await supabase.auth.mfa.listFactors();
+        if (active) setMfaFactor(f?.totp[0]?.id ?? null);
+      }
+      if (active) setChecking(false);
+    })();
+    return () => { active = false; };
+  }, [session]);
   const navigate = useNavigate();
   const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -36,14 +61,22 @@ export default function ResetPasswordPage() {
     setError(null);
     const { error: err } = await supabase.auth.updateUser({ password });
     if (err) {
-      setError(/same/i.test(err.message) ? 'A nova senha deve ser diferente da anterior.' : errorMessage(err));
+      setError(passwordError(err.message));
       return;
     }
     toast.success('Senha definida com sucesso.');
     navigate('/', { replace: true });
   });
 
-  if (loading) return <Spinner />;
+  if (loading || checking) return <Spinner />;
+
+  if (session && mfaFactor) {
+    return (
+      <AuthLayout title="Verificação em duas etapas" description="Digite o código do aplicativo autenticador para definir a nova senha.">
+        <MfaCodeForm factorId={mfaFactor} onVerified={async () => { await refreshMfa(); setMfaFactor(null); }} submitLabel="Continuar" />
+      </AuthLayout>
+    );
+  }
 
   return (
     <AuthLayout title="Definir nova senha" description="Use ao menos 10 caracteres, com letras e números.">

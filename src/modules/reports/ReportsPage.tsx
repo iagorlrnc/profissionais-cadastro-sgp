@@ -70,7 +70,7 @@ export default function ReportsPage() {
             {reports.map((r) => <option key={r.key} value={r.key}>{r.title}</option>)}
           </Select>
         </label>
-        <FiltersBar value={filters} onChange={setFilters} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'situacao', 'tipo_vinculo'] : ['period', 'municipio', 'entidade', 'situacao', 'tipo_vinculo']} />
+        <FiltersBar value={filters} onChange={setFilters} columns={7} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'dependencia', 'situacao', 'tipo_vinculo'] : ['period', 'municipio', 'dependencia', 'entidade', 'situacao', 'tipo_vinculo']} />
       </Card>
 
       {stats.data && (

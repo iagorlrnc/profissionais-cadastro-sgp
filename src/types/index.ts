@@ -86,7 +86,7 @@ export interface Professional {
   profissional_localizacao_diferenciada: number | null;
   profissional_deficiencia: number[];
   co_tipo_formacao_academica: number;
-  co_area_conhecimento_formacao_academica: number;
+  co_area_conhecimento_formacao_academica: number | null;
   no_instituicao_ensino_formacao_academica: string | null;
   natureza_instituicao_superior_profissional: number | null;
   ano_inicio_formacao_academica: number | null;
@@ -148,6 +148,8 @@ export interface ProfessionalOverview {
   created_at: string;
   updated_at: string;
   entidades: string[];
+  /** Dependência das instituições de lotação ('nao_informada' quando a instituição não tem a informação) */
+  dependencias: (DependenciaAdministrativa | 'nao_informada')[];
   tipos_vinculo: number[];
   situacoes: number[];
   total_vinculos: number;
@@ -163,11 +165,15 @@ export interface ProfessionalOverview {
   rede_nome: string;
 }
 
+export type DependenciaAdministrativa = 'estadual' | 'municipal';
+
+export const DEPENDENCIA_LABEL: Record<DependenciaAdministrativa, string> = { estadual: 'Estadual', municipal: 'Municipal' };
+
 export interface Institution {
   id: string;
   co_entidade: string;
   nome: string | null;
-  tipo: 'escola' | 'rede';
+  dependencia_administrativa: DependenciaAdministrativa | null;
   co_municipio: number | null;
   active: boolean;
   created_at: string;
@@ -212,6 +218,8 @@ export interface AuditLog {
 export interface ImportError {
   rows: number[];
   cpf: string | null;
+  /** Importação de instituições: código INEP da linha */
+  inep?: string | null;
   message: string;
   fields: Record<string, string> | null;
 }
@@ -220,8 +228,17 @@ export interface ImportHistory {
   id: string;
   created_at: string;
   user_email: string | null;
+  /** Nome de quem importou */
+  user_name: string | null;
   file_name: string;
+  /** Planilha enviada (bucket privado), quando guardada */
+  file_path: string | null;
+  /** Planilha de inconsistências (bucket privado), quando houve inconsistências */
+  inconsistencias_path: string | null;
+  inconsistencias_total: number;
+  arquivos_removidos_em?: string | null;
   mode: 'skip' | 'update';
+  kind: 'profissionais' | 'instituicoes';
   total_rows: number;
   inserted: number;
   updated: number;
@@ -244,6 +261,8 @@ export interface ProfessionalFilters {
   search?: string;
   municipio?: string;
   entidade?: string;
+  /** Dependência administrativa da instituição de lotação */
+  dependencia?: string;
   escolaridade?: string;
   situacao?: string;
   tipo_vinculo?: string;

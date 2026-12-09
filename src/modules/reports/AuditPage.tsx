@@ -32,7 +32,7 @@ export default function AuditPage() {
     <div>
       <PageHeader
         title="Histórico de alterações"
-        description={<span className="inline-flex items-center gap-1.5"><Lock className="h-3.5 w-3.5" /> Registro imutável das operações. O CPF é armazenado mascarado no histórico.</span>}
+        description={<span className="inline-flex items-center gap-1.5"><Lock className="h-3.5 w-3.5" /> Registro imutável das operações. Os dados pessoais dos cadastros não são gravados nem exibidos no histórico.</span>}
       />
       <Card className="mb-4 grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
         <label>

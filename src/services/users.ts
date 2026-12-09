@@ -42,6 +42,11 @@ export function deleteAdminUser(userId: string) {
   return invoke({ action: 'delete', user_id: userId });
 }
 
+/** Remove os fatores de verificação em duas etapas: no próximo acesso o usuário cadastra um novo */
+export function resetAdminUserMfa(userId: string) {
+  return invoke({ action: 'reset_mfa', user_id: userId });
+}
+
 export async function sendPasswordReset(email: string, role: Role) {
   const redirectTo = portalUrl(role === 'superadmin' ? 'superadmin' : 'consultor', '/redefinir-senha');
   const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });

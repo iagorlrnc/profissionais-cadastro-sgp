@@ -32,6 +32,7 @@ export async function listProfessionals({ filters: f, sort, page, pageSize }: Li
   if (f.municipio) q = q.eq('profissional_co_municipio_res', Number(f.municipio));
   if (f.escolaridade) q = q.eq('co_nivel_escolaridade', Number(f.escolaridade));
   if (f.entidade) q = q.contains('entidades', [f.entidade]);
+  if (f.dependencia) q = q.contains('dependencias', [f.dependencia]);
   if (f.situacao) q = q.contains('situacoes', [Number(f.situacao)]);
   if (f.tipo_vinculo) q = q.contains('tipos_vinculo', [Number(f.tipo_vinculo)]);
   if (f.ativos) q = q.eq('ativo', true);
@@ -85,7 +86,12 @@ export async function deleteProfessional(id: string) {
 export async function submitPublicRegistration(rede: string, professional: Record<string, unknown>, link: Record<string, unknown> | Record<string, unknown>[]) {
   const { data, error } = await supabase.rpc('submit_public_registration', { p_rede: rede, p_professional: professional, p_link: link });
   if (error) throw error;
-  return data as { protocolo: string; registrado_em: string; rede: string };
+  // Recusas (validação, CPF já cadastrado, limite de envios) vêm no campo "error", no formato do PostgREST
+  const res = data as { protocolo: string; registrado_em: string; rede: string } & {
+    error?: { message: string; code?: string; details?: string | null; hint?: string | null };
+  };
+  if (res?.error) throw Object.assign(new Error(res.error.message), res.error);
+  return res;
 }
 
 // ---------------------------------------------------------------- vínculos

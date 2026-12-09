@@ -22,7 +22,9 @@ function authMessage(err: unknown) {
   if (/email not confirmed/i.test(m)) return 'E-mail ainda não confirmado. Verifique sua caixa de entrada.';
   if (/rate limit|too many/i.test(m)) return 'Muitas tentativas. Aguarde alguns minutos e tente novamente.';
   if (/fetch/i.test(m)) return 'Não foi possível conectar ao servidor.';
-  return m || 'Não foi possível entrar.';
+  // Mensagens do próprio app (perfil/portal) são exibidas; erros técnicos do servidor, não
+  if (/[À-ú]/.test(m)) return m;
+  return 'Não foi possível entrar. Tente novamente.';
 }
 
 export default function LoginPage() {

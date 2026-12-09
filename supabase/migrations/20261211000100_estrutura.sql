@@ -1,13 +1,23 @@
 -- =============================================================================
--- SGP Profissionais da Educação — Estrutura base
+-- SGP Profissionais da Educação — Estrutura
 -- Fonte oficial: planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx (39 colunas)
 -- As colunas das tabelas `professionals` e `professional_links` usam os nomes
 -- técnicos da planilha em minúsculas, garantindo mapeamento 1:1 com
 -- formulário, importação e exportação.
+--
+-- Multi-rede: cada estado é uma rede de ensino isolada (subdomínio = sigla da UF).
+--   * public.networks: redes cadastradas pelo superadmin (sgp.<domínio>).
+--   * Profissionais, vínculos, instituições, importações e histórico pertencem a uma rede.
+--   * admin_users: administradores/operadores vinculados a uma rede; o perfil
+--     "superadmin" (sem rede) enxerga e administra todas.
 -- =============================================================================
 
 create extension if not exists pgcrypto with schema extensions;
 create extension if not exists pg_trgm with schema extensions;
+
+-- Funções internas (validação, gatilhos, apoio às RPCs): fora do alcance da API
+create schema if not exists private;
+revoke all on schema private from public;
 
 -- -----------------------------------------------------------------------------
 -- Tabelas de domínio (códigos oficiais e descrições)
@@ -51,38 +61,61 @@ create table public.ibge_municipios (
 create index ibge_municipios_uf_idx on public.ibge_municipios (uf_code, nome);
 
 -- -----------------------------------------------------------------------------
+-- Redes de ensino (uma por estado; a sigla da UF é o subdomínio do formulário)
+-- -----------------------------------------------------------------------------
+create table public.networks (
+  id           uuid primary key default gen_random_uuid(),
+  uf_code      smallint not null unique references public.ibge_ufs(code),
+  sigla        text not null unique check (sigla ~ '^[a-z]{2}$'),
+  nome         text not null check (length(trim(nome)) between 3 and 150),
+  form_enabled boolean not null default true,
+  form_notice  text check (form_notice is null or length(form_notice) <= 2000),
+  active       boolean not null default true,
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  created_by   uuid references auth.users(id) on delete set null
+);
+
+-- -----------------------------------------------------------------------------
 -- Usuários administrativos (perfis vinculados ao Supabase Auth)
+--   superadmin: todas as redes (sem rede); admin e operador: uma rede
 -- -----------------------------------------------------------------------------
 create table public.admin_users (
   user_id    uuid primary key references auth.users(id) on delete cascade,
   full_name  text not null check (length(trim(full_name)) between 2 and 150),
   email      text not null,
-  role       text not null check (role in ('admin', 'operador')),
+  role       text not null check (role in ('superadmin', 'admin', 'operador')),
   active     boolean not null default true,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  created_by uuid references auth.users(id) on delete set null
+  created_by uuid references auth.users(id) on delete set null,
+  network_id uuid references public.networks(id) on delete restrict,
+  constraint admin_users_network_check check ((role = 'superadmin') = (network_id is null))
 );
 create unique index admin_users_email_idx on public.admin_users (lower(email));
+create index admin_users_network_idx on public.admin_users (network_id);
 
 -- -----------------------------------------------------------------------------
--- Instituições / lotações (código INEP; 99999999 = rede)
+-- Instituições / lotações (código INEP; 99999999 = rede), únicas por rede
 -- -----------------------------------------------------------------------------
 create table public.institutions (
   id           uuid primary key default gen_random_uuid(),
-  co_entidade  text not null unique check (co_entidade ~ '^[0-9]{8}$'),
+  co_entidade  text not null check (co_entidade ~ '^[0-9]{8}$'),
   nome         text check (nome is null or length(trim(nome)) between 2 and 255),
   tipo         text not null default 'escola' check (tipo in ('escola', 'rede')),
   co_municipio integer check (co_municipio is null or co_municipio between 1000000 and 9999999),
   active       boolean not null default true,
   created_at   timestamptz not null default now(),
-  updated_at   timestamptz not null default now()
+  updated_at   timestamptz not null default now(),
+  network_id   uuid not null references public.networks(id) on delete restrict,
+  constraint institutions_network_entidade_key unique (network_id, co_entidade)
 );
 create index institutions_nome_trgm_idx on public.institutions using gin (nome extensions.gin_trgm_ops);
+create index institutions_network_idx on public.institutions (network_id);
 
 -- -----------------------------------------------------------------------------
 -- Profissionais — colunas A..AC da planilha (identificação, endereço,
--- características pessoais e formação acadêmica)
+-- características pessoais e formação acadêmica). CPF único por rede.
 -- Campos com máscara usam text + CHECK: a normalização (somente dígitos)
 -- ocorre no gatilho de validação antes da verificação das restrições.
 -- -----------------------------------------------------------------------------
@@ -90,7 +123,7 @@ create table public.professionals (
   id uuid primary key default gen_random_uuid(),
 
   -- Identificação & Profissional
-  profissional_cpf                        text not null unique check (profissional_cpf ~ '^[0-9]{11}$'),
+  profissional_cpf                        text not null check (profissional_cpf ~ '^[0-9]{11}$'),
   profissional_nome                       text not null,
   profissional_nome_social                text,
   profissional_dt_nascimento              date not null,
@@ -131,12 +164,20 @@ create table public.professionals (
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
   created_by  uuid references auth.users(id) on delete set null,
-  updated_by  uuid references auth.users(id) on delete set null
+  updated_by  uuid references auth.users(id) on delete set null,
+
+  -- Protocolo exibido ao profissional: 10 primeiros caracteres do identificador, em maiúsculas
+  protocolo   text generated always as (upper(substr(replace(id::text, '-', ''), 1, 10))) stored,
+  network_id  uuid not null references public.networks(id) on delete restrict,
+
+  constraint professionals_network_cpf_key unique (network_id, profissional_cpf)
 );
 create index professionals_nome_trgm_idx on public.professionals using gin (profissional_nome extensions.gin_trgm_ops);
 create index professionals_municipio_idx on public.professionals (profissional_co_municipio_res);
 create index professionals_created_idx   on public.professionals (created_at desc);
 create index professionals_escolaridade_idx on public.professionals (co_nivel_escolaridade);
+create index professionals_protocolo_idx on public.professionals (protocolo);
+create index professionals_network_idx   on public.professionals (network_id, created_at desc);
 
 -- -----------------------------------------------------------------------------
 -- Vínculos e lotações — colunas AD..AM da planilha (N vínculos por profissional)
@@ -161,6 +202,7 @@ create table public.professional_links (
   updated_at timestamptz not null default now(),
   created_by uuid references auth.users(id) on delete set null,
   updated_by uuid references auth.users(id) on delete set null,
+  network_id uuid not null references public.networks(id) on delete restrict,  -- sempre a rede do profissional
 
   constraint professional_links_unique unique (professional_id, co_entidade, co_funcao, data_ingresso)
 );
@@ -169,6 +211,7 @@ create index professional_links_inst_idx      on public.professional_links (inst
 create index professional_links_entidade_idx  on public.professional_links (co_entidade);
 create index professional_links_situacao_idx  on public.professional_links (situacao_vinculo_profissional_rede);
 create index professional_links_tipo_idx      on public.professional_links (co_tipo_vinculo);
+create index professional_links_network_idx   on public.professional_links (network_id);
 
 -- -----------------------------------------------------------------------------
 -- Auditoria, importações e configurações
@@ -184,11 +227,13 @@ create table public.audit_logs (
   professional_id uuid,
   summary         text,
   old_data        jsonb,
-  new_data        jsonb
+  new_data        jsonb,
+  network_id      uuid             -- sem chave estrangeira: o histórico é imutável e sobrevive à rede
 );
 create index audit_logs_created_idx on public.audit_logs (created_at desc);
 create index audit_logs_prof_idx    on public.audit_logs (professional_id, created_at desc);
 create index audit_logs_action_idx  on public.audit_logs (action, created_at desc);
+create index audit_logs_network_idx on public.audit_logs (network_id, created_at desc);
 
 create table public.import_history (
   id            uuid primary key default gen_random_uuid(),
@@ -204,9 +249,11 @@ create table public.import_history (
   skipped       integer not null default 0,
   failed        integer not null default 0,
   status        text not null check (status in ('concluida', 'parcial', 'falhou')),
-  errors        jsonb not null default '[]'::jsonb
+  errors        jsonb not null default '[]'::jsonb,
+  network_id    uuid references public.networks(id) on delete restrict
 );
 create index import_history_created_idx on public.import_history (created_at desc);
+create index import_history_network_idx on public.import_history (network_id, created_at desc);
 
 create table public.system_settings (
   key         text primary key,
