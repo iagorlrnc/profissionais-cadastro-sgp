@@ -31,12 +31,21 @@ function labelOf(key: string) {
   return d ? `${d.label} (${d.key})` : key;
 }
 
-export function AuditEntry({ log }: { log: AuditLog }) {
+/** Entidades cujos registros identificam profissionais ou instituições */
+const IDENTIFYING = new Set(['professionals', 'professional_links', 'institutions']);
+
+/** Remove o nome do profissional (": Nome") e o INEP ("(INEP ...)") do resumo */
+function anonymousSummary(summary: string) {
+  return summary.replace(/:s.*$/, '').replace(/s*(INEP[^)]*)/, '');
+}
+
+export function AuditEntry({ log, restricted = false }: { log: AuditLog; restricted?: boolean }) {
   const [open, setOpen] = useState(false);
+  const hide = restricted && IDENTIFYING.has(log.entity);
   const meta = ACTION_META[log.action];
   const Icon = meta.icon;
   const keys = [...new Set([...Object.keys(log.old_data ?? {}), ...Object.keys(log.new_data ?? {})])].filter((k) => !HIDDEN.has(k));
-  const hasDetails = keys.length > 0;
+  const hasDetails = keys.length > 0 && !hide;
 
   return (
     <li className="relative flex gap-3 pb-5 last:pb-0">
@@ -47,7 +56,7 @@ export function AuditEntry({ log }: { log: AuditLog }) {
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Badge tone={meta.tone}>{meta.label}</Badge>
-          <p className="text-sm text-slate-800">{log.summary ?? log.entity}</p>
+          <p className="text-sm text-slate-800">{hide && log.summary ? anonymousSummary(log.summary) : (log.summary ?? log.entity)}</p>
         </div>
         <p className="mt-0.5 text-xs text-slate-500">
           {formatDateTime(log.created_at)} · {log.user_email ?? (log.user_id ? 'Usuário removido' : 'Formulário público / sistema')}

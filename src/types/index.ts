@@ -1,6 +1,34 @@
 import type { DomainKey } from '@/schemas/fields';
 
-export type Role = 'admin' | 'operador';
+export type Role = 'superadmin' | 'admin' | 'operador';
+
+export interface Network {
+  id: string;
+  uf_code: number;
+  sigla: string;
+  nome: string;
+  form_enabled: boolean;
+  form_notice: string | null;
+  active: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NetworkSummary {
+  id: string;
+  sigla: string;
+  nome: string;
+  uf_code: number;
+  uf_nome: string;
+  active: boolean;
+  form_enabled: boolean;
+  created_at: string;
+  profissionais: number;
+  vinculos: number;
+  ativos: number;
+  usuarios: number;
+  ultimo_cadastro: string | null;
+}
 
 export interface LookupItem {
   id: string;
@@ -97,6 +125,8 @@ export interface LinkOverview extends ProfessionalLink {
   funcao: string | null;
   ativo: boolean;
   protocolo: string;
+  network_id: string;
+  rede_sigla: string;
 }
 
 export interface ProfessionalOverview {
@@ -128,6 +158,9 @@ export interface ProfessionalOverview {
   tipo_vinculo: string | null;
   situacao_vinculo_profissional_rede: number | null;
   situacao_vinculo: string | null;
+  network_id: string;
+  rede_sigla: string;
+  rede_nome: string;
 }
 
 export interface Institution {
@@ -145,6 +178,8 @@ export interface InstitutionOverview extends Institution {
   municipio_nome: string | null;
   total_vinculos: number;
   vinculos_ativos: number;
+  network_id: string;
+  rede_sigla: string;
 }
 
 export interface AdminUser {
@@ -152,6 +187,7 @@ export interface AdminUser {
   full_name: string;
   email: string;
   role: Role;
+  network_id: string | null;
   active: boolean;
   created_at: string;
   updated_at: string;
@@ -214,6 +250,8 @@ export interface ProfessionalFilters {
   ativos?: boolean;
   created_from?: string;
   created_to?: string;
+  /** Somente superadmin: id da rede */
+  rede?: string;
 }
 
 export interface StatItem {
@@ -229,7 +267,9 @@ export interface ProfessionalStats {
     vinculos: number;
     instituicoes: number;
     cadastros_mes: number;
+    redes: number;
   };
+  por_rede: StatItem[];
   por_sexo: StatItem[];
   por_genero: StatItem[];
   por_raca_cor: StatItem[];

@@ -12,6 +12,7 @@ import { fetchStats } from '@/services/stats';
 import type { ProfessionalFilters, ProfessionalStats, StatItem } from '@/types';
 import { downloadBlob, timestamp } from '@/utils/spreadsheet';
 import { formatNumber } from '@/utils/format';
+import { useAuth } from '@/hooks/useAuth';
 
 type ReportKey = Exclude<keyof ProfessionalStats, 'totals' | 'por_mes'>;
 
@@ -33,11 +34,14 @@ const REPORTS: { key: ReportKey; title: string; unit: string }[] = [
 ];
 
 export default function ReportsPage() {
+  const { isSuperadmin } = useAuth();
+  // Superadmin: sem consolidação por instituição (somente indicadores sem identificação)
+  const reports = isSuperadmin ? REPORTS.filter((r) => r.key !== 'por_instituicao') : REPORTS;
   const [filters, setFilters] = useState<ProfessionalFilters>({});
-  const [report, setReport] = useState<ReportKey>('por_instituicao');
+  const [report, setReport] = useState<ReportKey>(reports[0].key);
   const clean = useMemo(() => cleanFilters(filters), [filters]);
   const stats = useQuery({ queryKey: ['stats', clean], queryFn: () => fetchStats(clean) });
-  const meta = REPORTS.find((r) => r.key === report)!;
+  const meta = reports.find((r) => r.key === report) ?? reports[0];
   const items: StatItem[] = stats.data?.[report] ?? [];
   const sum = items.reduce((a, i) => a + i.total, 0);
 
@@ -63,10 +67,10 @@ export default function ReportsPage() {
         <label className="mb-4 block max-w-xl">
           <span className="mb-1 block text-xs font-medium text-slate-500">Relatório</span>
           <Select value={report} onChange={(e) => setReport(e.target.value as ReportKey)}>
-            {REPORTS.map((r) => <option key={r.key} value={r.key}>{r.title}</option>)}
+            {reports.map((r) => <option key={r.key} value={r.key}>{r.title}</option>)}
           </Select>
         </label>
-        <FiltersBar value={filters} onChange={setFilters} fields={['period', 'municipio', 'entidade', 'situacao', 'tipo_vinculo']} />
+        <FiltersBar value={filters} onChange={setFilters} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'situacao', 'tipo_vinculo'] : ['period', 'municipio', 'entidade', 'situacao', 'tipo_vinculo']} />
       </Card>
 
       {stats.data && (

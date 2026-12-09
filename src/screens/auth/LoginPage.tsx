@@ -32,7 +32,7 @@ export default function LoginPage() {
   const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(unauthorized ? 'Este usuário não possui acesso ao painel administrativo.' : null);
   const { register, handleSubmit, formState } = useForm<Values>({ resolver: zodResolver(schema), defaultValues: { email: '', password: '' } });
-  const from = (location.state as { from?: string } | null)?.from ?? '/admin';
+  const from = (location.state as { from?: string } | null)?.from ?? '/';
 
   if (session && profile) return <Navigate to={from} replace />;
 
@@ -66,7 +66,7 @@ export default function LoginPage() {
           </div>
         </Field>
         <div className="-mt-1 text-right">
-          <Link to="/admin/esqueci-senha" className="text-xs font-medium text-brand-700 hover:underline">Esqueci minha senha</Link>
+          <Link to="/esqueci-senha" className="text-xs font-medium text-brand-700 hover:underline">Esqueci minha senha</Link>
         </div>
         <Button type="submit" size="lg" loading={formState.isSubmitting} icon={<LogIn className="h-4 w-4" />}>Entrar</Button>
       </form>

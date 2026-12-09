@@ -17,9 +17,11 @@ import { listProfessionals } from '@/services/professionals';
 import type { ProfessionalFilters, ProfessionalOverview } from '@/types';
 import { hideCpf } from '@/utils/masks';
 import { formatDate, formatMonth } from '@/utils/format';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function DashboardPage() {
   const navigate = useNavigate();
+  const { isSuperadmin } = useAuth();
   const [filters, setFilters] = useState<ProfessionalFilters>({});
   const clean = useMemo(() => cleanFilters(filters), [filters]);
 
@@ -27,6 +29,7 @@ export default function DashboardPage() {
   const recent = useQuery({
     queryKey: ['professionals', 'recent', clean],
     queryFn: () => listProfessionals({ filters: clean, sort: { column: 'created_at', ascending: false }, page: 1, pageSize: 8 }),
+    enabled: !isSuperadmin, // superadmin não vê nomes de profissionais
   });
 
   const s = stats.data;
@@ -46,7 +49,7 @@ export default function DashboardPage() {
       header: '',
       className: 'text-right',
       render: (r) => (
-        <Button variant="ghost" size="sm" icon={<Eye className="h-3.5 w-3.5" />} onClick={(e) => { e.stopPropagation(); navigate(`/admin/profissionais/${r.id}`); }}>
+        <Button variant="ghost" size="sm" icon={<Eye className="h-3.5 w-3.5" />} onClick={(e) => { e.stopPropagation(); navigate(`/profissionais/${r.id}`); }}>
           Detalhes
         </Button>
       ),
@@ -57,12 +60,12 @@ export default function DashboardPage() {
     <div>
       <PageHeader
         title="Dashboard"
-        description="Indicadores calculados em tempo real a partir dos cadastros."
-        actions={<Link to="/admin/profissionais/novo"><Button icon={<UserPlus className="h-4 w-4" />}>Cadastrar profissional</Button></Link>}
+        description={isSuperadmin ? 'Indicadores de todas as redes de ensino, calculados em tempo real.' : 'Indicadores da rede calculados em tempo real a partir dos cadastros.'}
+        actions={isSuperadmin ? <Link to="/redes"><Button variant="secondary">Redes de ensino</Button></Link> : <Link to="/profissionais/novo"><Button icon={<UserPlus className="h-4 w-4" />}>Cadastrar profissional</Button></Link>}
       />
 
       <Card className="mb-6 p-4">
-        <FiltersBar value={filters} onChange={setFilters} fields={['period', 'municipio', 'entidade', 'situacao']} />
+        <FiltersBar value={filters} onChange={setFilters} fields={isSuperadmin ? ['rede', 'period', 'municipio', 'situacao'] : ['period', 'municipio', 'entidade', 'situacao']} />
       </Card>
 
       {stats.isError ? (
@@ -79,6 +82,11 @@ export default function DashboardPage() {
           </div>
 
           <div className="mt-6 grid gap-6 lg:grid-cols-2 xl:grid-cols-3">
+            {isSuperadmin && (
+              <ChartCard title="Profissionais por rede de ensino" className="lg:col-span-2 xl:col-span-3" loading={loading} empty={!s?.por_rede?.length}>
+                <HBarChart data={s?.por_rede ?? []} />
+              </ChartCard>
+            )}
             <ChartCard title="Profissionais por sexo" loading={loading} empty={!s?.por_sexo.length}>
               <DonutChart data={s?.por_sexo ?? []} />
             </ChartCard>
@@ -104,11 +112,11 @@ export default function DashboardPage() {
         </>
       )}
 
-      <Card className="mt-6">
+      {!isSuperadmin && <Card className="mt-6">
         <CardHeader
           title="Cadastros recentes"
           description="Últimos profissionais cadastrados de acordo com os filtros"
-          actions={<Link to="/admin/profissionais" className="text-xs font-medium text-brand-700 hover:underline">Ver todos</Link>}
+          actions={<Link to="/profissionais" className="text-xs font-medium text-brand-700 hover:underline">Ver todos</Link>}
         />
         <DataTable
           columns={columns}
@@ -117,9 +125,9 @@ export default function DashboardPage() {
           loading={recent.isLoading}
           error={recent.error}
           onRetry={() => recent.refetch()}
-          onRowClick={(r) => navigate(`/admin/profissionais/${r.id}`)}
+          onRowClick={(r) => navigate(`/profissionais/${r.id}`)}
         />
-      </Card>
+      </Card>}
     </div>
   );
 }

@@ -11,8 +11,10 @@ import { AuditEntry, ACTION_META } from '@/components/AuditEntry';
 import { fetchAuditLogs } from '@/services/audit';
 import { useDebounce } from '@/hooks/useDebounce';
 import type { AuditAction } from '@/types';
+import { useAuth } from '@/hooks/useAuth';
 
 export default function AuditPage() {
+  const { isSuperadmin } = useAuth();
   const [action, setAction] = useState<AuditAction | ''>('');
   const [user, setUser] = useState('');
   const [from, setFrom] = useState('');
@@ -58,7 +60,7 @@ export default function AuditPage() {
           <EmptyState title="Nenhum registro encontrado" />
         ) : (
           <>
-            <ul className="p-5">{q.data.rows.map((log) => <AuditEntry key={log.id} log={log} />)}</ul>
+            <ul className="p-5">{q.data.rows.map((log) => <AuditEntry key={log.id} log={log} restricted={isSuperadmin} />)}</ul>
             <Pagination page={page} pageSize={25} total={q.data.total} onPageChange={setPage} />
           </>
         )}

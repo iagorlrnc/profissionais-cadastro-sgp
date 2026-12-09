@@ -20,7 +20,7 @@ export default function ForgotPasswordPage() {
 
   const onSubmit = handleSubmit(async ({ email }) => {
     setError(null);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/admin/redefinir-senha` });
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/redefinir-senha` });
     if (err && !/rate limit/i.test(err.message)) {
       setError(errorMessage(err));
       return;
@@ -35,7 +35,7 @@ export default function ForgotPasswordPage() {
         <div className="text-center">
           <MailCheck className="mx-auto h-10 w-10 text-emerald-600" />
           <p className="mt-3 text-sm text-slate-600">Se o e-mail estiver cadastrado, você receberá as instruções em instantes. Verifique também a caixa de spam.</p>
-          <Link to="/admin/login" className="mt-5 inline-block text-sm font-medium text-brand-700 hover:underline">Voltar para o login</Link>
+          <Link to="/login" className="mt-5 inline-block text-sm font-medium text-brand-700 hover:underline">Voltar para o login</Link>
         </div>
       ) : (
         <form onSubmit={onSubmit} className="flex flex-col gap-4" noValidate>
@@ -44,7 +44,7 @@ export default function ForgotPasswordPage() {
             <Input id="email" type="email" autoComplete="email" invalid={!!formState.errors.email} {...register('email')} />
           </Field>
           <Button type="submit" size="lg" loading={formState.isSubmitting}>Enviar link</Button>
-          <Link to="/admin/login" className="text-center text-xs font-medium text-slate-500 hover:text-brand-700">Voltar para o login</Link>
+          <Link to="/login" className="text-center text-xs font-medium text-slate-500 hover:text-brand-700">Voltar para o login</Link>
         </form>
       )}
     </AuthLayout>

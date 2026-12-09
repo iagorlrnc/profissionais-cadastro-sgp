@@ -24,7 +24,7 @@ import { errorMessage } from '@/utils/errors';
 export default function ProfessionalsListPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { isAdmin } = useAuth();
+  const { isAdmin, isSuperadmin } = useAuth();
   const [filters, setFilters] = useState<ProfessionalFilters>({});
   const [sort, setSort] = useState<SortState>({ column: 'profissional_nome', ascending: true });
   const [page, setPage] = useState(1);
@@ -75,6 +75,7 @@ export default function ProfessionalsListPage() {
         </div>
       ),
     },
+    ...(isSuperadmin ? [{ key: 'rede', header: 'Rede', render: (r: ProfessionalOverview) => <Badge tone="brand">{r.rede_sigla.toUpperCase()}</Badge> }] : []),
     { key: 'cpf', header: 'CPF', sortKey: 'profissional_cpf', render: (r) => <span className="whitespace-nowrap font-mono text-xs">{hideCpf(r.profissional_cpf)}</span> },
     { key: 'tel', header: 'Telefone', render: (r) => <span className="whitespace-nowrap">{displayPhone(r.profissional_telefone)}</span> },
     { key: 'email', header: 'E-mail', render: (r) => <span className="block max-w-48 truncate" title={r.profissional_e_mail ?? ''}>{r.profissional_e_mail ?? '—'}</span> },
@@ -95,8 +96,8 @@ export default function ProfessionalsListPage() {
       key: 'acoes', header: 'Ações', className: 'text-right',
       render: (r) => (
         <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
-          <Button variant="ghost" size="icon" title="Visualizar" aria-label="Visualizar" onClick={() => navigate(`/admin/profissionais/${r.id}`)}><Eye className="h-4 w-4" /></Button>
-          <Button variant="ghost" size="icon" title="Editar" aria-label="Editar" onClick={() => navigate(`/admin/profissionais/${r.id}/editar`)}><Pencil className="h-4 w-4" /></Button>
+          <Button variant="ghost" size="icon" title="Visualizar" aria-label="Visualizar" onClick={() => navigate(`/profissionais/${r.id}`)}><Eye className="h-4 w-4" /></Button>
+          <Button variant="ghost" size="icon" title="Editar" aria-label="Editar" onClick={() => navigate(`/profissionais/${r.id}/editar`)}><Pencil className="h-4 w-4" /></Button>
           {isAdmin && (
             <Button variant="ghost" size="icon" title="Excluir" aria-label="Excluir" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={() => setToDelete(r)}><Trash2 className="h-4 w-4" /></Button>
           )}
@@ -114,7 +115,7 @@ export default function ProfessionalsListPage() {
           <>
             <Button variant="secondary" icon={<FileSpreadsheet className="h-4 w-4" />} loading={exporting === 'xlsx'} disabled={!!exporting || !query.data?.total} onClick={() => runExport('xlsx')}>Exportar XLSX</Button>
             <Button variant="secondary" icon={<Download className="h-4 w-4" />} loading={exporting === 'csv'} disabled={!!exporting || !query.data?.total} onClick={() => runExport('csv')}>CSV</Button>
-            <Link to="/admin/profissionais/novo"><Button icon={<UserPlus className="h-4 w-4" />}>Cadastrar</Button></Link>
+            {!isSuperadmin && <Link to="/profissionais/novo"><Button icon={<UserPlus className="h-4 w-4" />}>Cadastrar</Button></Link>}
           </>
         }
       />
@@ -122,7 +123,7 @@ export default function ProfessionalsListPage() {
         <FiltersBar
           value={filters}
           onChange={(v) => { setFilters(v); setPage(1); }}
-          fields={['search', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo']}
+          fields={isSuperadmin ? ['rede', 'search', 'municipio', 'escolaridade', 'situacao', 'tipo_vinculo'] : ['search', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo']}
         />
       </Card>
       <Card>
@@ -135,7 +136,7 @@ export default function ProfessionalsListPage() {
           onRetry={() => query.refetch()}
           sort={sort}
           onSortChange={(s) => { setSort(s); setPage(1); }}
-          onRowClick={(r) => navigate(`/admin/profissionais/${r.id}`)}
+          onRowClick={(r) => navigate(`/profissionais/${r.id}`)}
           empty={
             <EmptyState
               title={Object.keys(clean).length ? 'Nenhum profissional corresponde aos filtros' : 'Nenhum profissional cadastrado'}

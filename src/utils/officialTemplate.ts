@@ -5,7 +5,8 @@
  * intactos cabeçalhos, mesclagens, comentários dos códigos, validações de dados, tabela e estilos.
  * As linhas de dados começam na linha 4 e usam os estilos da primeira linha de dados do modelo.
  */
-import templateUrl from '../../modelo-planilha/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx?url';
+// Cópia do modelo oficial servida pelo Next.js (public/modelo)
+const templateUrl = '/modelo/planilhas-profissionais-educacao-cadastro-modelo-v4.xlsx';
 import { FIELDS, type FieldDef } from '@/schemas/fields';
 
 export type TemplateRow = Record<string, string | number | null | undefined>;

@@ -2,12 +2,15 @@ import { Suspense, useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3, Building2, ChevronsLeft, ChevronsRight, Database, FileDown, FileUp, FileText, History, LayoutDashboard,
-  Link2, LogOut, Menu, Settings, ShieldCheck, UserPlus, Users, X, type LucideIcon,
+  Link2, LogOut, Map, Menu, Settings, ShieldCheck, UserPlus, Users, X, type LucideIcon,
 } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { BrandMark } from './Brand';
 import { Spinner } from '@/components/ui/Spinner';
 import { useAuth } from '@/hooks/useAuth';
 import { useSettings } from '@/hooks/useSettings';
+import { usePortal } from '@/hooks/usePortal';
+import { fetchNetwork } from '@/services/networks';
 import { cn } from '@/utils/cn';
 import type { Role } from '@/types';
 
@@ -17,40 +20,43 @@ interface NavItem {
   icon: LucideIcon;
   end?: boolean;
   roles?: Role[];
+  /** Portal em que o item aparece (padrão: ambos) */
+  only?: 'superadmin' | 'consultor';
 }
 
 const NAV: { section: string; items: NavItem[] }[] = [
   {
     section: 'Principal',
     items: [
-      { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
-      { to: '/admin/profissionais', label: 'Profissionais', icon: Users, end: true },
-      { to: '/admin/profissionais/novo', label: 'Cadastrar profissional', icon: UserPlus },
+      { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+      { to: '/redes', label: 'Redes de ensino', icon: Map, only: 'superadmin' },
+      { to: '/profissionais', label: 'Profissionais', icon: Users, end: true, only: 'consultor' },
+      { to: '/profissionais/novo', label: 'Cadastrar profissional', icon: UserPlus, only: 'consultor' },
     ],
   },
   {
     section: 'Gerenciamento',
     items: [
-      { to: '/admin/vinculos', label: 'Vínculos profissionais', icon: Link2 },
-      { to: '/admin/instituicoes', label: 'Instituições / Lotações', icon: Building2 },
-      { to: '/admin/importacao', label: 'Importação de planilhas', icon: FileUp },
-      { to: '/admin/exportacao', label: 'Exportação de dados', icon: FileDown },
+      { to: '/vinculos', label: 'Vínculos profissionais', icon: Link2, only: 'consultor' },
+      { to: '/instituicoes', label: 'Instituições / Lotações', icon: Building2, only: 'consultor' },
+      { to: '/importacao', label: 'Importação de planilhas', icon: FileUp, only: 'consultor' },
+      { to: '/exportacao', label: 'Exportação de dados', icon: FileDown },
     ],
   },
   {
     section: 'Relatórios',
     items: [
-      { to: '/admin/relatorios', label: 'Relatórios gerais', icon: FileText },
-      { to: '/admin/estatisticas', label: 'Estatísticas', icon: BarChart3 },
-      { to: '/admin/historico', label: 'Histórico de alterações', icon: History },
+      { to: '/relatorios', label: 'Relatórios gerais', icon: FileText },
+      { to: '/estatisticas', label: 'Estatísticas', icon: BarChart3 },
+      { to: '/historico', label: 'Histórico de alterações', icon: History, only: 'superadmin' },
     ],
   },
   {
     section: 'Sistema',
     items: [
-      { to: '/admin/usuarios', label: 'Usuários e permissões', icon: ShieldCheck, roles: ['admin'] },
-      { to: '/admin/tabelas', label: 'Tabelas auxiliares', icon: Database, roles: ['admin'] },
-      { to: '/admin/configuracoes', label: 'Configurações', icon: Settings, roles: ['admin'] },
+      { to: '/usuarios', label: 'Usuários e permissões', icon: ShieldCheck, roles: ['admin', 'superadmin'] },
+      { to: '/tabelas', label: 'Tabelas auxiliares', icon: Database, only: 'superadmin' },
+      { to: '/configuracoes', label: 'Configurações', icon: Settings, roles: ['admin', 'superadmin'] },
     ],
   },
 ];
@@ -58,8 +64,13 @@ const NAV: { section: string; items: NavItem[] }[] = [
 const COLLAPSE_KEY = 'sgp:sidebar-collapsed';
 
 export function AdminLayout() {
-  const { profile, role, signOut } = useAuth();
+  const { profile, role, signOut, networkId } = useAuth();
   const { settings } = useSettings();
+  const portal = usePortal();
+  const area = portal.kind === 'superadmin' ? 'superadmin' : 'consultor';
+  const network = useQuery({ queryKey: ['network', networkId], queryFn: () => fetchNetwork(networkId!), enabled: !!networkId, staleTime: 5 * 60 * 1000 });
+  const subtitle = area === 'superadmin' ? `${settings.org_name} · todas as redes` : network.data?.nome ?? settings.org_name;
+  const roleLabel = role === 'superadmin' ? 'Superadministrador' : role === 'admin' ? 'Administrador' : 'Operador';
   const navigate = useNavigate();
   const location = useLocation();
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem(COLLAPSE_KEY) === '1');
@@ -70,7 +81,7 @@ export function AdminLayout() {
 
   const logout = async () => {
     await signOut();
-    navigate('/admin/login', { replace: true });
+    navigate('/login', { replace: true });
   };
 
   const sidebar = (isMobile: boolean) => {
@@ -81,8 +92,8 @@ export function AdminLayout() {
           <BrandMark className="bg-white/10" />
           {!narrow && (
             <div className="min-w-0 leading-tight">
-              <p className="truncate text-sm font-semibold text-white">SGP Profissionais</p>
-              <p className="truncate text-[11px] text-brand-300">{settings.org_name}</p>
+              <p className="truncate text-sm font-semibold text-white">{area === 'superadmin' ? 'SGP · Superadmin' : 'SGP Profissionais'}</p>
+              <p className="truncate text-[11px] text-brand-300" title={subtitle}>{subtitle}</p>
             </div>
           )}
           {isMobile && (
@@ -93,7 +104,7 @@ export function AdminLayout() {
         </div>
         <nav className="flex-1 overflow-y-auto px-2 py-4" aria-label="Menu principal">
           {NAV.map((group) => {
-            const items = group.items.filter((i) => !i.roles || (role && i.roles.includes(role)));
+            const items = group.items.filter((i) => (!i.only || i.only === area) && (!i.roles || (role && i.roles.includes(role))));
             if (!items.length) return null;
             return (
               <div key={group.section} className="mb-5">
@@ -170,11 +181,14 @@ export function AdminLayout() {
           <button className="rounded-md p-2 text-slate-600 hover:bg-slate-100 lg:hidden" onClick={() => setMobileOpen(true)} aria-label="Abrir menu">
             <Menu className="h-5 w-5" />
           </button>
-          <p className="hidden text-sm text-slate-500 sm:block">Cadastro e gestão de profissionais da educação</p>
+          <p className="hidden text-sm text-slate-500 sm:block">
+            {area === 'superadmin' ? 'Gestão nacional das redes de ensino' : 'Cadastro e gestão de profissionais da educação'}
+            {area === 'consultor' && network.data && <span className="ml-2 rounded bg-brand-50 px-1.5 py-0.5 text-xs font-semibold text-brand-700 uppercase">{network.data.sigla}</span>}
+          </p>
           <div className="ml-auto flex items-center gap-3">
             <div className="text-right leading-tight">
               <p className="max-w-48 truncate text-sm font-medium text-slate-800">{profile?.full_name}</p>
-              <p className="text-xs text-slate-500">{role === 'admin' ? 'Administrador' : 'Operador'}</p>
+              <p className="text-xs text-slate-500">{roleLabel}</p>
             </div>
             <div className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-100 text-sm font-semibold text-brand-800" aria-hidden>
               {profile?.full_name?.split(' ').filter(Boolean).slice(0, 2).map((p) => p[0]).join('').toUpperCase()}

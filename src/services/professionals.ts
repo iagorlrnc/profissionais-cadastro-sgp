@@ -1,5 +1,5 @@
 import { supabase } from '@/integrations/supabase/client';
-import type { AuditLog, Professional, ProfessionalFilters, ProfessionalLink, ProfessionalOverview, LinkOverview } from '@/types';
+import type { Professional, ProfessionalFilters, ProfessionalLink, ProfessionalOverview, LinkOverview } from '@/types';
 import type { SortState } from '@/components/tables/DataTable';
 
 export interface ListParams {
@@ -28,6 +28,7 @@ export async function listProfessionals({ filters: f, sort, page, pageSize }: Li
       q = q.or(`profissional_nome.ilike.*${safe}*,profissional_nome_social.ilike.*${safe}*`);
     }
   }
+  if (f.rede) q = q.eq('network_id', f.rede);
   if (f.municipio) q = q.eq('profissional_co_municipio_res', Number(f.municipio));
   if (f.escolaridade) q = q.eq('co_nivel_escolaridade', Number(f.escolaridade));
   if (f.entidade) q = q.contains('entidades', [f.entidade]);
@@ -67,11 +68,6 @@ export async function getProfessionalLinks(id: string): Promise<LinkOverview[]> 
   return (data ?? []) as LinkOverview[];
 }
 
-export async function getProfessionalHistory(id: string): Promise<AuditLog[]> {
-  const { data, error } = await supabase.from('audit_logs').select('*').eq('professional_id', id).order('created_at', { ascending: false }).limit(200);
-  if (error) throw error;
-  return (data ?? []) as AuditLog[];
-}
 
 export async function saveProfessional(id: string | null, professional: Record<string, unknown>, link: Record<string, unknown> | Record<string, unknown>[] | null): Promise<string> {
   const { data, error } = await supabase.rpc('save_professional', { p_id: id, p_professional: professional, p_link: link });
@@ -85,10 +81,11 @@ export async function deleteProfessional(id: string) {
   if (!count) throw new Error('Você não tem permissão para excluir este cadastro.');
 }
 
-export async function submitPublicRegistration(professional: Record<string, unknown>, link: Record<string, unknown> | Record<string, unknown>[]) {
-  const { data, error } = await supabase.rpc('submit_public_registration', { p_professional: professional, p_link: link });
+/** Cadastro pelo formulário público; `rede` é a sigla do subdomínio (to, ma, sp...) */
+export async function submitPublicRegistration(rede: string, professional: Record<string, unknown>, link: Record<string, unknown> | Record<string, unknown>[]) {
+  const { data, error } = await supabase.rpc('submit_public_registration', { p_rede: rede, p_professional: professional, p_link: link });
   if (error) throw error;
-  return data as { protocolo: string; registrado_em: string };
+  return data as { protocolo: string; registrado_em: string; rede: string };
 }
 
 // ---------------------------------------------------------------- vínculos

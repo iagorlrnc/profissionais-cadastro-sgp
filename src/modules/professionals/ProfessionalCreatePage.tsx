@@ -22,7 +22,7 @@ export default function ProfessionalCreatePage() {
     toast.success('Profissional cadastrado com sucesso.');
     void queryClient.invalidateQueries({ queryKey: ['professionals'] });
     void queryClient.invalidateQueries({ queryKey: ['stats'] });
-    navigate(`/admin/profissionais/${id}`, { replace: true });
+    navigate(`/profissionais/${id}`, { replace: true });
   };
 
   return (

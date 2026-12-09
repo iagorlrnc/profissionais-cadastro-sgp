@@ -1,8 +1,13 @@
 import { supabase } from '@/integrations/supabase/client';
 import type { InstitutionOverview } from '@/types';
+import { getPublicNetworkId } from '@/lib/portalState';
 
 export async function fetchPublicInstitutions(): Promise<{ co_entidade: string; nome: string }[]> {
-  const { data, error } = await supabase.from('institutions').select('co_entidade, nome').eq('active', true).not('nome', 'is', null).order('nome');
+  // No formulário público (anon) a lista é limitada à rede do subdomínio; no painel, a RLS limita à rede do usuário
+  let query = supabase.from('institutions').select('co_entidade, nome').eq('active', true).not('nome', 'is', null);
+  const network = getPublicNetworkId();
+  if (network) query = query.eq('network_id', network);
+  const { data, error } = await query.order('nome');
   if (error) throw error;
   return (data ?? []) as { co_entidade: string; nome: string }[];
 }

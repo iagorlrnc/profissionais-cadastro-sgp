@@ -22,22 +22,21 @@ export default function ProfessionalEditPage() {
     toast.success('Alterações salvas.');
     await queryClient.invalidateQueries({ queryKey: ['professional', id] });
     void queryClient.invalidateQueries({ queryKey: ['professionals'] });
-    void queryClient.invalidateQueries({ queryKey: ['history', id] });
     void queryClient.invalidateQueries({ queryKey: ['stats'] });
-    navigate(`/admin/profissionais/${id}`);
+    navigate(`/profissionais/${id}`);
   };
 
   return (
     <div className="mx-auto max-w-5xl">
       <PageHeader
         title="Editar profissional"
-        breadcrumb={<><Link to="/admin/profissionais" className="hover:text-brand-700">Profissionais</Link> / {query.data?.profissional_nome ?? '…'}</>}
+        breadcrumb={<><Link to="/profissionais" className="hover:text-brand-700">Profissionais</Link> / {query.data?.profissional_nome ?? '…'}</>}
         description="Os vínculos são editados na aba “Vínculos e lotações” do profissional."
       />
       {query.isLoading ? <Spinner /> : query.isError ? (
         <Card><ErrorState error={query.error} onRetry={() => query.refetch()} /></Card>
       ) : initial ? (
-        <ProfessionalForm mode="edit" initialValues={initial} onSubmit={onSubmit} onCancel={() => navigate(`/admin/profissionais/${id}`)} submitLabel="Salvar alterações" />
+        <ProfessionalForm mode="edit" initialValues={initial} onSubmit={onSubmit} onCancel={() => navigate(`/profissionais/${id}`)} submitLabel="Salvar alterações" />
       ) : null}
     </div>
   );

@@ -4,10 +4,11 @@ import { Input, Select } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { useLookups, useMunicipios, useUfs } from '@/hooks/useLookups';
 import { fetchAllInstitutions } from '@/services/institutions';
+import { fetchNetworks } from '@/services/networks';
 import type { ProfessionalFilters } from '@/types';
 import { useState } from 'react';
 
-export type FilterField = 'search' | 'period' | 'municipio' | 'entidade' | 'escolaridade' | 'situacao' | 'tipo_vinculo' | 'ativos';
+export type FilterField = 'rede' | 'search' | 'period' | 'municipio' | 'entidade' | 'escolaridade' | 'situacao' | 'tipo_vinculo' | 'ativos';
 
 interface FiltersBarProps {
   value: ProfessionalFilters;
@@ -15,8 +16,8 @@ interface FiltersBarProps {
   fields: FilterField[];
 }
 
-export function useInstitutionOptions() {
-  return useQuery({ queryKey: ['institutions', 'options'], queryFn: fetchAllInstitutions, staleTime: 5 * 60 * 1000 });
+export function useInstitutionOptions(enabled = true) {
+  return useQuery({ queryKey: ['institutions', 'options'], queryFn: fetchAllInstitutions, staleTime: 5 * 60 * 1000, enabled });
 }
 
 function Label({ children }: { children: string }) {
@@ -25,7 +26,8 @@ function Label({ children }: { children: string }) {
 
 export function FiltersBar({ value, onChange, fields }: FiltersBarProps) {
   const { options } = useLookups();
-  const institutions = useInstitutionOptions();
+  const institutions = useInstitutionOptions(fields.includes('entidade'));
+  const networks = useQuery({ queryKey: ['networks'], queryFn: fetchNetworks, enabled: fields.includes('rede'), staleTime: 5 * 60 * 1000 });
   const ufs = useUfs();
   const [uf, setUf] = useState<string>(value.municipio ? value.municipio.slice(0, 2) : '');
   const municipios = useMunicipios(uf ? Number(uf) : null);
@@ -35,6 +37,15 @@ export function FiltersBar({ value, onChange, fields }: FiltersBarProps) {
 
   return (
     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4 xl:grid-cols-6">
+      {has('rede') && (
+        <label>
+          <Label>Rede de ensino</Label>
+          <Select value={value.rede ?? ''} onChange={(e) => set({ rede: e.target.value })}>
+            <option value="">Todas as redes</option>
+            {networks.data?.map((n) => <option key={n.id} value={n.id}>{n.sigla.toUpperCase()} · {n.nome}</option>)}
+          </Select>
+        </label>
+      )}
       {has('search') && (
         <label className="sm:col-span-2">
           <Label>Pesquisar</Label>

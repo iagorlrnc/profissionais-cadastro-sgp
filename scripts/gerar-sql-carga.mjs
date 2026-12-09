@@ -38,6 +38,9 @@ const outDir = resolve(positional[1] ?? join(root, 'carga-dados'));
 const adminEmail = option('admin-email', '');
 const batchSize = Math.max(100, Number(option('lote', 1000)) || 1000);
 const removeFrom = option('remover-cpfs-de', '');
+// Rede de ensino de destino (sigla da UF = subdomínio do formulário)
+const rede = option('rede', 'to').toLowerCase();
+if (!/^[a-z]{2}$/.test(rede)) { console.error('--rede deve ser a sigla da UF (ex.: to, ma, sp).'); process.exit(1); }
 const fileName = basename(input);
 
 // ------------------------------------------------------------------ modelo oficial
@@ -292,7 +295,7 @@ function sqlValue(type, v) {
   if (['code', 'code_req', 'int', 'year', 'hours'].includes(type)) return v === null || v === undefined ? 'null::int' : String(v);
   return v === null || v === undefined ? 'null::text' : sqlText(v);
 }
-const profSql = (p) => `(${PROF_COLS.map((c) => sqlValue(PROF_TYPES[c], p[c])).join(', ')}, 'importacao')`;
+const profSql = (p, net = 'v_rede') => `(${PROF_COLS.map((c) => sqlValue(PROF_TYPES[c], p[c])).join(', ')}, 'importacao', ${net})`;
 const linkSql = (cpf, l) => `(${sqlText(cpf)}, ${LINK_COLS.map((c) => sqlValue(LINK_TYPES[c], l[c])).join(', ')})`;
 
 // ------------------------------------------------------------------ leitura
@@ -374,6 +377,7 @@ await db.exec(`
 `);
 const migDir = join(root, 'supabase', 'migrations');
 for (const f of readdirSync(migDir).filter((x) => x.endsWith('.sql')).sort()) await db.exec(readFileSync(join(migDir, f), 'utf8'));
+await db.query(`insert into public.networks (uf_code, sigla, nome) select u.code, lower(u.sigla), 'Rede ' || u.nome from public.ibge_ufs u where lower(u.sigla) = $1 on conflict do nothing`, [rede]);
 
 const ufs = [...new Set([...people.values()].map((p) => p.first.prof.profissional_co_uf_res).filter(Boolean))];
 let ibgeOk = true;
@@ -403,7 +407,7 @@ await db.exec('begin');
 for (const person of people.values()) {
   try {
     await db.exec('savepoint p');
-    const id = (await db.query(`insert into public.professionals (${PROF_COLS.join(', ')}, origem) values ${profSql(person.first.prof)} returning id`)).rows[0].id;
+    const id = (await db.query(`insert into public.professionals (${PROF_COLS.join(', ')}, origem, network_id) values ${profSql(person.first.prof, `(select id from public.networks where sigla = '${rede}')`)} returning id`)).rows[0].id;
     await db.exec('release savepoint p');
     const okLinks = [];
     for (const l of person.links) {
@@ -466,7 +470,7 @@ const removalSql = () => {
   out.push('  -- 1. Remove a carga anterior (somente na primeira execução desta nova carga)');
   out.push(`  if ${guardSql} then`);
   out.push('    delete from public.professionals p');
-  out.push("     where p.origem = 'importacao'");
+  out.push("     where p.origem = 'importacao' and p.network_id = v_rede");
   out.push('       and p.profissional_cpf = any (array[');
   for (let i = 0; i < removeCpfs.length; i += 12) out.push(`         ${removeCpfs.slice(i, i + 12).map(sqlText).join(', ')}${i + 12 < removeCpfs.length ? ',' : ''}`);
   out.push('       ]);');
@@ -486,9 +490,12 @@ const block = (list, part, withRemoval) => {
   out.push('  v_vinculos int := 0;');
   out.push('  v_removidos int := 0;');
   out.push('  v_funcoes int[];');
+  out.push('  v_rede uuid;');
   out.push('begin');
   out.push('  -- Autor das alterações no histórico (administrador do painel)');
   out.push(claimsSql);
+  out.push(`  select n.id into v_rede from public.networks n where n.sigla = ${sqlText(rede)};`);
+  out.push(`  if v_rede is null then raise exception 'Rede "${rede}" não cadastrada. Cadastre-a no painel do superadmin antes da carga.'; end if;`);
   out.push('');
   if (withRemoval) out.push(...removalSql());
   if (list.length) {
@@ -501,9 +508,9 @@ const block = (list, part, withRemoval) => {
     out.push('  -- 3. Profissionais');
     out.push('  select count(*) into v_antes from public.professionals;');
     for (let i = 0; i < list.length; i += 500) {
-      out.push(`  insert into public.professionals (${PROF_COLS.join(', ')}, origem) values`);
+      out.push(`  insert into public.professionals (${PROF_COLS.join(', ')}, origem, network_id) values`);
       out.push(list.slice(i, i + 500).map((p) => `    ${profSql(p.first.prof)}`).join(',\n'));
-      out.push('  on conflict (profissional_cpf) do nothing;');
+      out.push('  on conflict (network_id, profissional_cpf) do nothing;');
     }
     out.push('  select count(*) - v_antes into v_inseridos from public.professionals;');
     out.push('');
@@ -516,7 +523,7 @@ const block = (list, part, withRemoval) => {
         out.push('  from (values');
         out.push(links.slice(i, i + 500).map((s) => `    ${s}`).join(',\n'));
         out.push(`  ) as v(cpf, ${LINK_COLS.join(', ')})`);
-        out.push("  join public.professionals p on p.profissional_cpf = v.cpf and p.origem = 'importacao' and p.created_at = now()");
+        out.push("  join public.professionals p on p.profissional_cpf = v.cpf and p.network_id = v_rede and p.origem = 'importacao' and p.created_at = now()");
         out.push('  on conflict on constraint professional_links_unique do nothing;');
       }
       out.push('  select count(*) into v_vinculos from public.professional_links l where l.created_at = now();');

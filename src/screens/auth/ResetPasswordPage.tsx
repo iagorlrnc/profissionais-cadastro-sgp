@@ -40,7 +40,7 @@ export default function ResetPasswordPage() {
       return;
     }
     toast.success('Senha definida com sucesso.');
-    navigate('/admin', { replace: true });
+    navigate('/', { replace: true });
   });
 
   if (loading) return <Spinner />;

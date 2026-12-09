@@ -15,8 +15,11 @@ import type { ProfessionalFilters } from '@/types';
 import { errorMessage } from '@/utils/errors';
 import { formatNumber } from '@/utils/format';
 import { cn } from '@/utils/cn';
+import { useAuth } from '@/hooks/useAuth';
+import { fetchNetworks } from '@/services/networks';
+import type { FilterField } from '@/components/filters/FiltersBar';
 
-type Scope = 'todos' | 'filtrados' | 'ativos' | 'instituicao';
+type Scope = 'todos' | 'rede' | 'filtrados' | 'ativos' | 'instituicao';
 
 const SCOPES: { id: Scope; title: string; description: string }[] = [
   { id: 'todos', title: 'Todos os profissionais', description: 'Todos os cadastros e vínculos.' },
@@ -25,8 +28,22 @@ const SCOPES: { id: Scope; title: string; description: string }[] = [
   { id: 'instituicao', title: 'Uma instituição específica', description: 'Vínculos lotados na instituição selecionada.' },
 ];
 
+/** Superadmin: planilha geral ou por estado, sem escolha por instituição ou pesquisa por nome */
+const SUPER_SCOPES: { id: Scope; title: string; description: string }[] = [
+  { id: 'todos', title: 'Planilha geral', description: 'Todos os cadastros e vínculos de todas as redes de ensino.' },
+  { id: 'rede', title: 'Por estado', description: 'Todos os cadastros e vínculos da rede de ensino do estado selecionado.' },
+  { id: 'filtrados', title: 'Filtrada', description: 'Combine estado, período, município, escolaridade e vínculo.' },
+  { id: 'ativos', title: 'Somente ativos', description: 'Profissionais e vínculos com situação “Ativo”, de todas as redes.' },
+];
+const SUPER_FILTERS: FilterField[] = ['rede', 'period', 'municipio', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
+const NETWORK_FILTERS: FilterField[] = ['search', 'period', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos'];
+
 export default function ExportPage() {
-  const institutions = useInstitutionOptions();
+  const { isSuperadmin } = useAuth();
+  const scopes = isSuperadmin ? SUPER_SCOPES : SCOPES;
+  const institutions = useInstitutionOptions(!isSuperadmin);
+  const networks = useQuery({ queryKey: ['networks'], queryFn: fetchNetworks, enabled: isSuperadmin, staleTime: 5 * 60 * 1000 });
+  const [rede, setRede] = useState('');
   const [scope, setScope] = useState<Scope>('todos');
   const [format, setFormat] = useState<ExportFormat>('xlsx');
   const [filters, setFilters] = useState<ProfessionalFilters>({});
@@ -38,10 +55,11 @@ export default function ExportPage() {
     if (scope === 'filtrados') return cleanFilters({ ...filters, search: debouncedSearch });
     if (scope === 'ativos') return { ativos: true };
     if (scope === 'instituicao') return entidade ? { entidade } : {};
+    if (scope === 'rede') return rede ? { rede } : {};
     return {};
-  }, [scope, filters, debouncedSearch, entidade]);
+  }, [scope, filters, debouncedSearch, entidade, rede]);
 
-  const disabled = scope === 'instituicao' && !entidade;
+  const disabled = (scope === 'instituicao' && !entidade) || (scope === 'rede' && !rede);
   const count = useQuery({
     queryKey: ['professionals', 'count', effective],
     queryFn: () => listProfessionals({ filters: effective, sort: { column: 'profissional_nome', ascending: true }, page: 1, pageSize: 1 }),
@@ -51,7 +69,11 @@ export default function ExportPage() {
   const run = async () => {
     setBusy(true);
     try {
-      const prefix = scope === 'instituicao' ? `profissionais_inep_${entidade}` : `profissionais_${scope}`;
+      const sigla = networks.data?.find((n) => n.id === (scope === 'rede' ? rede : filters.rede))?.sigla;
+      const prefix = scope === 'instituicao' ? `profissionais_inep_${entidade}`
+        : scope === 'rede' ? `profissionais_${sigla ?? 'rede'}`
+        : isSuperadmin && scope === 'todos' ? 'profissionais_todas_redes'
+        : `profissionais_${scope}${sigla ? `_${sigla}` : ''}`;
       const n = await exportProfessionals(effective, format, prefix);
       toast.success(`Arquivo gerado com ${formatNumber(n)} linha(s).`);
     } catch (e) {
@@ -69,7 +91,7 @@ export default function ExportPage() {
           <Card>
             <CardHeader title="1. O que exportar" />
             <div className="grid gap-3 p-5 sm:grid-cols-2">
-              {SCOPES.map((s) => (
+              {scopes.map((s) => (
                 <label key={s.id} className={cn('flex cursor-pointer gap-3 rounded-lg border p-4 transition-colors', scope === s.id ? 'border-brand-400 bg-brand-50' : 'border-slate-200 hover:border-slate-300')}>
                   <input type="radio" name="scope" className="mt-0.5 accent-brand-700" checked={scope === s.id} onChange={() => setScope(s.id)} />
                   <span>
@@ -81,7 +103,18 @@ export default function ExportPage() {
             </div>
             {scope === 'filtrados' && (
               <div className="border-t border-slate-100 p-5">
-                <FiltersBar value={filters} onChange={setFilters} fields={['search', 'period', 'municipio', 'entidade', 'escolaridade', 'situacao', 'tipo_vinculo', 'ativos']} />
+                <FiltersBar value={filters} onChange={setFilters} fields={isSuperadmin ? SUPER_FILTERS : NETWORK_FILTERS} />
+              </div>
+            )}
+            {scope === 'rede' && (
+              <div className="border-t border-slate-100 p-5">
+                <label className="block max-w-xl">
+                  <span className="mb-1 block text-xs font-medium text-slate-500">Estado (rede de ensino)</span>
+                  <Select value={rede} onChange={(e) => setRede(e.target.value)}>
+                    <option value="">Selecione…</option>
+                    {networks.data?.map((n) => <option key={n.id} value={n.id}>{n.sigla.toUpperCase()} · {n.nome}</option>)}
+                  </Select>
+                </label>
               </div>
             )}
             {scope === 'instituicao' && (

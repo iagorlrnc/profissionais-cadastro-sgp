@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
-import { Download, Eye, EyeOff, GraduationCap, History, IdCard, Link2, MapPin, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
+import { Download, Eye, EyeOff, GraduationCap, IdCard, Link2, MapPin, Pencil, Plus, Trash2, UserRound } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { Card } from '@/components/ui/Card';
@@ -12,9 +12,8 @@ import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState, ErrorState } from '@/components/ui/States';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { LinkFormModal } from '@/components/forms/LinkFormModal';
-import { AuditEntry } from '@/components/AuditEntry';
 import { FIELDS, type FieldDef, type FieldGroup } from '@/schemas/fields';
-import { deleteLink, deleteProfessional, getProfessional, getProfessionalHistory, getProfessionalLinks } from '@/services/professionals';
+import { deleteLink, deleteProfessional, getProfessional, getProfessionalLinks } from '@/services/professionals';
 import { useLookups, useMunicipios, useUfs } from '@/hooks/useLookups';
 import { useAuth } from '@/hooks/useAuth';
 import type { LinkOverview, Professional } from '@/types';
@@ -29,7 +28,6 @@ const TABS = [
   { id: 'caracteristicas', label: 'Características pessoais', icon: <UserRound className="h-4 w-4" /> },
   { id: 'formacao', label: 'Formação acadêmica', icon: <GraduationCap className="h-4 w-4" /> },
   { id: 'vinculo', label: 'Vínculos e lotações', icon: <Link2 className="h-4 w-4" /> },
-  { id: 'historico', label: 'Histórico de alterações', icon: <History className="h-4 w-4" /> },
 ];
 
 const ORIGEM: Record<string, string> = { publico: 'Formulário público', admin: 'Painel administrativo', importacao: 'Importação de planilha' };
@@ -47,11 +45,9 @@ export default function ProfessionalDetailPage() {
 
   const prof = useQuery({ queryKey: ['professional', id], queryFn: () => getProfessional(id) });
   const links = useQuery({ queryKey: ['links', 'professional', id], queryFn: () => getProfessionalLinks(id) });
-  const history = useQuery({ queryKey: ['history', id], queryFn: () => getProfessionalHistory(id), enabled: tab === 'historico' });
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['links'] });
-    void queryClient.invalidateQueries({ queryKey: ['history', id] });
     void queryClient.invalidateQueries({ queryKey: ['professionals'] });
     void queryClient.invalidateQueries({ queryKey: ['stats'] });
   };
@@ -63,7 +59,7 @@ export default function ProfessionalDetailPage() {
   });
   const removeProf = useMutation({
     mutationFn: () => deleteProfessional(id),
-    onSuccess: () => { toast.success('Cadastro excluído.'); invalidate(); navigate('/admin/profissionais', { replace: true }); },
+    onSuccess: () => { toast.success('Cadastro excluído.'); invalidate(); navigate('/profissionais', { replace: true }); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   // Planilha no modelo oficial com uma linha por vínculo (CPF completo filtra só este profissional)
@@ -81,7 +77,7 @@ export default function ProfessionalDetailPage() {
   return (
     <div>
       <PageHeader
-        breadcrumb={<Link to="/admin/profissionais" className="hover:text-brand-700">Profissionais</Link>}
+        breadcrumb={<Link to="/profissionais" className="hover:text-brand-700">Profissionais</Link>}
         title={
           <span className="flex flex-wrap items-center gap-2">
             {p.profissional_nome}
@@ -104,7 +100,7 @@ export default function ProfessionalDetailPage() {
           <>
             {isAdmin && <Button variant="secondary" className="text-red-600" icon={<Trash2 className="h-4 w-4" />} onClick={() => setConfirmDelete(true)}>Excluir</Button>}
             <Button variant="secondary" icon={<Download className="h-4 w-4" />} loading={exporting.isPending} onClick={() => exporting.mutate()}>Baixar planilha</Button>
-            <Link to={`/admin/profissionais/${id}/editar`}><Button icon={<Pencil className="h-4 w-4" />}>Editar dados</Button></Link>
+            <Link to={`/profissionais/${id}/editar`}><Button icon={<Pencil className="h-4 w-4" />}>Editar dados</Button></Link>
           </>
         }
       />
@@ -122,10 +118,6 @@ export default function ProfessionalDetailPage() {
               onEdit={(l) => setLinkModal({ open: true, link: l })}
               onDelete={setLinkToDelete}
             />
-          ) : tab === 'historico' ? (
-            history.isLoading ? <Spinner /> : history.isError ? <ErrorState error={history.error} onRetry={() => history.refetch()} /> : history.data?.length ? (
-              <ul className="max-w-3xl">{history.data.map((h) => <AuditEntry key={h.id} log={h} />)}</ul>
-            ) : <EmptyState title="Sem registros no histórico" />
           ) : (
             <FieldsGrid professional={p} group={tab as FieldGroup} />
           )}

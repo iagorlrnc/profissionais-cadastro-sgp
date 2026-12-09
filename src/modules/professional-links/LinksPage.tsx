@@ -43,7 +43,7 @@ export default function LinksPage() {
       key: 'prof', header: 'Profissional', sortKey: 'profissional_nome',
       render: (r) => (
         <div>
-          <Link to={`/admin/profissionais/${r.professional_id}`} className="font-medium text-slate-900 hover:text-brand-700 hover:underline">{r.profissional_nome}</Link>
+          <Link to={`/profissionais/${r.professional_id}`} className="font-medium text-slate-900 hover:text-brand-700 hover:underline">{r.profissional_nome}</Link>
           <p className="font-mono text-xs text-slate-500">{hideCpf(r.profissional_cpf)} · {r.protocolo}</p>
         </div>
       ),

@@ -1,5 +1,6 @@
 import { supabase } from '@/integrations/supabase/client';
 import type { AdminUser, Role } from '@/types';
+import { portalUrl } from '@/lib/portal';
 
 export async function fetchAdminUsers(): Promise<AdminUser[]> {
   const { data, error } = await supabase.from('admin_users').select('*').order('full_name');
@@ -7,7 +8,7 @@ export async function fetchAdminUsers(): Promise<AdminUser[]> {
   return (data ?? []) as AdminUser[];
 }
 
-export async function updateAdminUser(userId: string, patch: { role?: Role; active?: boolean; full_name?: string }) {
+export async function updateAdminUser(userId: string, patch: { role?: Role; active?: boolean; full_name?: string; network_id?: string | null }) {
   const { error, count } = await supabase.from('admin_users').update(patch, { count: 'exact' }).eq('user_id', userId);
   if (error) throw error;
   if (!count) throw new Error('Você não tem permissão para alterar este usuário.');
@@ -31,15 +32,18 @@ async function invoke(body: Record<string, unknown>) {
   return data as { ok: boolean; invited?: boolean };
 }
 
-export function createAdminUser(input: { email: string; full_name: string; role: Role; password?: string }) {
-  return invoke({ action: 'create', ...input, redirect_to: `${window.location.origin}/admin/redefinir-senha` });
+export function createAdminUser(input: { email: string; full_name: string; role: Role; network_id?: string | null; password?: string }) {
+  // O convite leva ao portal em que a pessoa vai trabalhar
+  const redirect = portalUrl(input.role === 'superadmin' ? 'superadmin' : 'consultor', '/redefinir-senha');
+  return invoke({ action: 'create', ...input, redirect_to: redirect });
 }
 
 export function deleteAdminUser(userId: string) {
   return invoke({ action: 'delete', user_id: userId });
 }
 
-export async function sendPasswordReset(email: string) {
-  const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/admin/redefinir-senha` });
+export async function sendPasswordReset(email: string, role: Role) {
+  const redirectTo = portalUrl(role === 'superadmin' ? 'superadmin' : 'consultor', '/redefinir-senha');
+  const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
   if (error) throw error;
 }

@@ -9,6 +9,7 @@ import { Button } from '@/components/ui/Button';
 import { Spinner } from '@/components/ui/Spinner';
 import { EmptyState } from '@/components/ui/States';
 import { useSettings } from '@/hooks/useSettings';
+import { usePublicNetwork } from '@/hooks/usePortal';
 import { submitPublicRegistration } from '@/services/professionals';
 import { emptyFormValues, toLinkPayloads, toProfessionalPayload, type FormValues } from '@/schemas/professional';
 import { formatDateTime } from '@/utils/format';
@@ -17,17 +18,23 @@ import { buildReceiptData, buildReceiptPdf, receiptFileName, type ReceiptContext
 import { fetchLookups, fetchMunicipios, fetchUfs } from '@/services/lookups';
 import { fetchPublicInstitutions } from '@/services/institutions';
 
-const DRAFT_KEY = 'sgp:cadastro-publico:rascunho';
-
 export default function RegistrationPage() {
-  const { settings, isLoading } = useSettings();
+  const { settings, isLoading: loadingSettings } = useSettings();
+  const networkQuery = usePublicNetwork();
+  const network = networkQuery.data ?? null;
+  const isLoading = loadingSettings || networkQuery.isLoading;
+  // Rascunho separado por rede (o mesmo navegador pode abrir formulários de estados diferentes)
+  const draftKey = `sgp:cadastro-publico:${network?.sigla ?? 'rede'}:rascunho`;
+  const formOpen = settings.public_form_enabled && !!network?.form_enabled;
+  const notice = network?.form_notice || settings.public_form_notice;
   const queryClient = useQueryClient();
   const [result, setResult] = useState<{ protocolo: string; registrado_em: string; receipt: ReceiptData | null } | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [formKey, setFormKey] = useState(0);
+  // A UF da rede vem pré-selecionada no endereço
   const initial = useMemo(
-    () => (settings.default_uf ? { ...emptyFormValues(true), profissional_co_uf_res: String(settings.default_uf) } : undefined),
-    [settings.default_uf],
+    () => (network ? { ...emptyFormValues(true), profissional_co_uf_res: String(network.uf_code) } : undefined),
+    [network],
   );
 
   /** Descrições dos códigos (já carregadas pelo formulário; em caso de falha o PDF mostra os códigos) */
@@ -55,11 +62,12 @@ export default function RegistrationPage() {
   };
 
   const handleSubmit = async (values: FormValues) => {
-    const r = await submitPublicRegistration(toProfessionalPayload(values), toLinkPayloads(values));
+    if (!network) throw new Error('Rede de ensino não encontrada.');
+    const r = await submitPublicRegistration(network.sigla, toProfessionalPayload(values), toLinkPayloads(values));
     // O comprovante fica só em memória, para a própria pessoa baixar o que acabou de enviar
     let receipt: ReceiptData | null = null;
     try {
-      receipt = buildReceiptData(values, await receiptContext(values), { orgName: settings.org_name, protocolo: r.protocolo, registradoEm: r.registrado_em });
+      receipt = buildReceiptData(values, await receiptContext(values), { orgName: r.rede || network.nome, protocolo: r.protocolo, registradoEm: r.registrado_em });
     } catch {
       receipt = null;
     }
@@ -110,16 +118,20 @@ export default function RegistrationPage() {
             </div>
             {isLoading ? (
               <Spinner />
-            ) : !settings.public_form_enabled ? (
+            ) : networkQuery.isError ? (
+              <Card><EmptyState title="Não foi possível carregar o formulário" description="Verifique sua conexão e recarregue a página." /></Card>
+            ) : !network ? (
+              <Card><EmptyState title="Rede de ensino não encontrada" description="Este endereço não corresponde a uma rede de ensino ativa na plataforma. Confira o endereço informado pela secretaria de educação." /></Card>
+            ) : !formOpen ? (
               <Card><EmptyState title="Cadastro temporariamente indisponível" description="O período de cadastro está encerrado ou suspenso. Procure a secretaria de educação para mais informações." /></Card>
             ) : (
               <ProfessionalForm
                 key={formKey}
                 mode="public"
                 initialValues={initial}
-                draftKey={DRAFT_KEY}
+                draftKey={draftKey}
                 onSubmit={handleSubmit}
-                consent={`Declaro que as informações prestadas são verdadeiras. ${settings.public_form_notice}`.trim()}
+                consent={`Declaro que as informações prestadas são verdadeiras. ${notice ?? ''}`.trim()}
               />
             )}
             <p className="mt-4 text-center text-xs text-slate-400">
