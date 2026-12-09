@@ -11,7 +11,7 @@ import { Spinner } from '@/components/ui/Spinner';
 import { ErrorState } from '@/components/ui/States';
 import { useAuth } from '@/hooks/useAuth';
 import { fetchNetwork, updateNetwork } from '@/services/networks';
-import { portalUrl, rootDomain } from '@/lib/portal';
+import { portalAddress, portalUrl } from '@/lib/portal';
 import { errorMessage } from '@/utils/errors';
 
 /** Administrador da rede: nome exibido, abertura do formulário e aviso de privacidade */
@@ -61,7 +61,7 @@ export default function NetworkSettingsPage() {
           <p className="text-sm text-slate-600">
             Endereço do formulário:{' '}
             <a href={portalUrl({ sigla: n.sigla })} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-brand-700 hover:underline">
-              {n.sigla}.{rootDomain()} <ExternalLink className="h-3 w-3" aria-hidden />
+              {portalAddress({ sigla: n.sigla })} <ExternalLink className="h-3 w-3" aria-hidden />
             </a>
           </p>
         </div>

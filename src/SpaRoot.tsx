@@ -22,12 +22,13 @@ export default function SpaRoot({ portal }: { portal: Portal }) {
       }),
   );
   const panel = portal.kind === 'superadmin' || portal.kind === 'consultor';
+  const basePath = 'basePath' in portal ? portal.basePath : undefined;
 
   return (
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <PortalProvider portal={portal}>
-          <BrowserRouter>
+          <BrowserRouter basename={basePath}>
             {panel ? (
               <AuthProvider>
                 <App />

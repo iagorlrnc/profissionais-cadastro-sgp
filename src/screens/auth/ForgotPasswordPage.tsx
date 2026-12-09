@@ -9,17 +9,21 @@ import { Field } from '@/components/ui/Field';
 import { Input } from '@/components/ui/Input';
 import { Button } from '@/components/ui/Button';
 import { supabase } from '@/integrations/supabase/client';
+import { usePortal } from '@/hooks/usePortal';
+import { portalUrl } from '@/lib/portal';
 
 const schema = z.object({ email: z.string().trim().min(1, 'Informe o e-mail.').email('E-mail inválido.') });
 
 export default function ForgotPasswordPage() {
+  const portal = usePortal();
   const [sent, setSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { register, handleSubmit, formState } = useForm<{ email: string }>({ resolver: zodResolver(schema) });
 
   const onSubmit = handleSubmit(async ({ email }) => {
     setError(null);
-    const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: `${window.location.origin}/redefinir-senha` });
+    const redirectTo = portalUrl(portal.kind === 'superadmin' ? 'superadmin' : 'consultor', '/redefinir-senha');
+    const { error: err } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
     if (err && !/rate limit/i.test(err.message)) {
       setError(/fetch|network/i.test(err.message) ? 'Não foi possível conectar ao servidor.' : 'Não foi possível enviar o link agora. Tente novamente em alguns minutos.');
       return;

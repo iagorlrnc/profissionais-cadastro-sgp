@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
-import { Link } from 'react-router-dom';
 import { BrandMark } from './Brand';
 import { useSettings } from '@/hooks/useSettings';
+import { portalUrl } from '@/lib/portal';
 
 export function AuthLayout({ title, description, children }: { title: string; description?: string; children: ReactNode }) {
   const { settings } = useSettings();
@@ -19,7 +19,7 @@ export function AuthLayout({ title, description, children }: { title: string; de
           <div className="mt-6">{children}</div>
         </div>
         <p className="mt-6 text-center text-xs text-slate-500">
-          <Link to="/" className="hover:text-brand-700">Ir para o formulário público de cadastro</Link>
+          <a href={portalUrl('inicio')} className="hover:text-brand-700">Ir para o formulário público de cadastro</a>
         </p>
       </div>
     </div>

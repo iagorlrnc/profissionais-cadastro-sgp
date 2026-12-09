@@ -13,7 +13,7 @@ import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { DataTable, type Column } from '@/components/tables/DataTable';
 import { useUfs } from '@/hooks/useLookups';
 import { createNetwork, deleteNetwork, fetchNetworkSummary, updateNetwork, type NetworkInput } from '@/services/networks';
-import { portalUrl, rootDomain } from '@/lib/portal';
+import { portalAddress, portalUrl } from '@/lib/portal';
 import type { NetworkSummary } from '@/types';
 import { errorMessage } from '@/utils/errors';
 import { formatDate, formatDateTime } from '@/utils/format';
@@ -60,7 +60,7 @@ export default function NetworksPage() {
       key: 'endereco', header: 'Formulário',
       render: (n) => (
         <a href={portalUrl({ sigla: n.sigla })} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 font-mono text-xs text-brand-700 hover:underline">
-          {n.sigla}.{rootDomain()} <ExternalLink className="h-3 w-3" aria-hidden />
+          {portalAddress({ sigla: n.sigla })} <ExternalLink className="h-3 w-3" aria-hidden />
         </a>
       ),
     },
@@ -92,7 +92,7 @@ export default function NetworksPage() {
     <div>
       <PageHeader
         title="Redes de ensino"
-        description={`Cada rede corresponde a um estado e recebe cadastros pelo subdomínio com a sigla da UF (ex.: to.${rootDomain()}). Os dados de uma rede só são visíveis para os usuários dela e para o superadministrador.`}
+        description={`Cada rede corresponde a um estado e recebe cadastros pelo endereço com a sigla da UF (ex.: ${portalAddress({ sigla: 'to' })}). Os dados de uma rede só são visíveis para os usuários dela e para o superadministrador.`}
         actions={<Button icon={<Plus className="h-4 w-4" />} onClick={() => setEditing('new')}>Nova rede</Button>}
       />
       <div className="mb-6 grid gap-3 sm:grid-cols-3">
@@ -196,7 +196,7 @@ function NetworkModal({ network, usedUfs, onClose, onSaved }: {
           </Field>
           {draft.sigla && (
             <p className="-mt-2 text-xs text-slate-500">
-              Formulário: <span className="font-mono text-slate-700">{draft.sigla}.{rootDomain()}</span>
+              Formulário: <span className="font-mono text-slate-700">{portalAddress({ sigla: draft.sigla })}</span>
             </p>
           )}
           <Field label="Nome da rede" htmlFor="n-nome" required hint="Exibido no formulário público, no comprovante e no painel da rede.">
